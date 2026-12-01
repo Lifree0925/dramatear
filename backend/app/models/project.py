@@ -1,0 +1,32 @@
+"""项目表：聚合多集视频，作为多集拆解编排的顶层单元。"""
+
+from datetime import datetime
+
+from sqlalchemy import DateTime, Integer, String, func
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+
+
+class Project(Base):
+    """一个多集项目（最多 10 集，集号约束在接口层校验）。
+
+    status 只表达项目级编排状态，单集进度仍由 tasks 表承载；
+    视频与任务的归属关系分别记在 videos.project_id / tasks.project_id。
+    """
+
+    __tablename__ = "projects"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(500))
+    # draft | ready | analyzing | done
+    status: Mapped[str] = mapped_column(
+        String(20), default="draft", server_default="draft"
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

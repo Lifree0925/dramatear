@@ -1,0 +1,134 @@
+"""DramaTear 本地后端入口。
+
+仅监听 127.0.0.1；会话令牌由 Tauri 传入或启动时自动生成。
+"""
+
+import sys
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app import __version__
+from app.api import (
+    analyze as analyze_api,
+    health,
+    preprocess as preprocess_api,
+    projects as projects_api,
+    reports as reports_api,
+    settings as settings_api,
+    tasks as tasks_api,
+    videos,
+)
+from app.core import security
+from app.core.config import settings
+from app.core.single_instance import acquire_single_instance, existing_instance_alive
+from app.tasks.worker import start_worker, stop_worker
+
+ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:1420",
+    "http://127.0.0.1:1420",
+    "tauri://localhost",
+    "https://tauri.localhost",
+    "http://tauri.localhost",  # Tauri v2 打包后 WebView 的实际 Origin
+]
+
+# 兜底：任意本机回环端口（开发/打包环境端口不固定）
+ALLOWED_ORIGIN_REGEX = r"https?://(tauri\.localhost|localhost|127\.0\.0\.1)(:\d+)?"
+
+PUBLIC_PATHS = {"/api/health", "/docs", "/openapi.json", "/redoc"}
+
+# 令牌先落到 settings，单实例锁元数据才能带上实际值供桌面壳复用。
+SESSION_TOKEN = settings.auth_token or security.generate_token()
+settings.auth_token = SESSION_TOKEN
+security.set_token(SESSION_TOKEN)
+
+# 单实例锁：同一数据目录已有后端存活时本进程退出，避免孤儿进程堆积与并发写库。
+# 锁获取失败不等于已有实例，必须探测真实存活后再决定。
+_LOCK_FD = acquire_single_instance()
+if _LOCK_FD is None:
+    if existing_instance_alive():
+        print("backend: existing instance is running; this process exits", flush=True)
+        sys.exit(0)
+    print("backend: single-instance lock unavailable; continuing startup", flush=True)
+
+
+def run_migrations_if_needed() -> None:
+    """打包环境（PyInstaller）启动时自动执行 Alembic 迁移。"""
+    if not settings.migrate_on_start:
+        return
+
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.config import Config
+
+    if getattr(sys, "frozen", False):
+        base = Path(sys._MEIPASS)  # noqa: SLF001 PyInstaller 资源目录
+    else:
+        # 开发环境优先工作目录；main.py 位于 backend/app/main.py，backend 根是 parents[1]。
+        backend_root = Path(__file__).resolve().parents[1]
+        candidates = [Path.cwd(), backend_root]
+        base = next((c for c in candidates if (c / "alembic.ini").exists()), backend_root)
+    cfg = Config(str(base / "alembic.ini"))
+    cfg.set_main_option("script_location", str(base / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", settings.database_url)
+    command.upgrade(cfg, "head")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    run_migrations_if_needed()
+    # Worker 跟随单实例后端生命周期；启动时自动续跑上次未完成任务
+    start_worker()
+    try:
+        yield
+    finally:
+        stop_worker()
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="DramaTear Local API", version=__version__, lifespan=lifespan)
+
+    # CORS 仅允许本机前端与 Tauri 来源
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=ALLOWED_ORIGINS,
+        allow_origin_regex=ALLOWED_ORIGIN_REGEX,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.middleware("http")
+    async def auth_guard(request: Request, call_next):
+        """除公开路径外，所有请求必须携带会话令牌。"""
+        # OPTIONS 预检不携带自定义头，放行后交给 CORS 中间件处理
+        if request.method == "OPTIONS" or request.url.path in PUBLIC_PATHS:
+            return await call_next(request)
+        if not security.check_token(request.headers.get("x-auth-token")):
+            return JSONResponse(status_code=401, content={"detail": "未授权"})
+        return await call_next(request)
+
+    app.include_router(health.router)
+    app.include_router(settings_api.router)
+    app.include_router(preprocess_api.router)
+    app.include_router(analyze_api.router)
+    app.include_router(projects_api.router)
+    app.include_router(reports_api.router)
+    app.include_router(tasks_api.router)
+    app.include_router(videos.router)
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
+    # PyInstaller sidecar 入口：Tauri 通过 DT_PORT / DT_AUTH_TOKEN / DT_DATA_DIR 注入配置
+    import uvicorn
+
+    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")

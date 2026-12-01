@@ -1,0 +1,198 @@
+/** 项目（剧集聚合）API：类型严格对齐后端契约。 */
+
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { deleteJson, getJson, patchJson, postJson } from "./client";
+import { useVideos, type VideoStatus } from "./videos";
+
+// 与后端 Project.status 取值一致：draft | ready | analyzing | done
+export type ProjectStatus = "draft" | "ready" | "analyzing" | "done";
+
+export interface ProjectVideo {
+  id: number;
+  title: string;
+  ep_no: number | null;
+  status: VideoStatus;
+  duration_s: number | null;
+  created_at: string;
+}
+
+export interface ProjectSummary {
+  id: number;
+  title: string;
+  status: ProjectStatus;
+  video_count: number;
+  created_at: string;
+}
+
+export interface ProjectDetail {
+  id: number;
+  title: string;
+  status: ProjectStatus;
+  videos: ProjectVideo[];
+  created_at: string;
+}
+
+export type ProjectCreated = Pick<
+  ProjectDetail,
+  "id" | "title" | "status" | "created_at"
+>;
+
+/** 后端硬限制：一个项目最多 10 集。 */
+export const PROJECT_CAPACITY = 10;
+
+export const projectKeys = {
+  list: ["projects"] as const,
+  detail: (id: number) => ["projects", id] as const,
+};
+
+export function useProjects() {
+  return useQuery({
+    queryKey: projectKeys.list,
+    queryFn: () => getJson<ProjectSummary[]>("/projects"),
+    // 项目状态随预处理/拆解任务变化，轮询让卡片无需手动刷新
+    refetchInterval: 3000,
+  });
+}
+
+export function useProject(id: number, enabled = true) {
+  return useQuery({
+    queryKey: projectKeys.detail(id),
+    queryFn: () => getJson<ProjectDetail>(`/projects/${id}`),
+    enabled,
+    refetchInterval: 3000,
+  });
+}
+
+export function useCreateProject() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { title: string }) =>
+      postJson<ProjectCreated>("/projects", input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+    },
+  });
+}
+
+export function useRenameProject(projectId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (title: string) =>
+      patchJson<ProjectDetail>(`/projects/${projectId}`, { title }),
+    onSuccess: (project) => {
+      queryClient.setQueryData(projectKeys.detail(projectId), project);
+      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+    },
+  });
+}
+
+export function useDeleteProject(projectId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => deleteJson(`/projects/${projectId}`),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+    },
+  });
+}
+
+export function useCreateProjectTask(projectId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      postJson<{ task_id: number }>(`/projects/${projectId}/analyze-task`),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: projectKeys.detail(projectId) });
+      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+    },
+  });
+}
+
+export function useAddVideoToProject() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { projectId: number; videoId: number }) =>
+      postJson<ProjectDetail>(`/projects/${input.projectId}/videos`, {
+        video_id: input.videoId,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+    },
+  });
+}
+
+export interface EpisodeUpdate {
+  videoId: number;
+  epNo: number | null;
+}
+
+export function useUpdateVideoEpNo() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    // 后端没有原子交换端点且集号唯一，只能由调用方设计不会冲突的 PATCH 顺序
+    mutationFn: async (updates: EpisodeUpdate[]) => {
+      for (const update of updates) {
+        await patchJson<unknown>(`/videos/${update.videoId}`, {
+          ep_no: update.epNo,
+        });
+      }
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+    },
+  });
+}
+
+/**
+ * 归属关系只存在于项目详情，视频列表不带 project_id。
+ * 聚合所有项目详情，得到「已归属视频 ID」以反推未归属视频。
+ */
+export function useProjectVideoIndex() {
+  const projectsQuery = useProjects();
+  const projectIds = (projectsQuery.data ?? []).map((project) => project.id);
+  const detailQueries = useQueries({
+    queries: projectIds.map((id) => ({
+      queryKey: projectKeys.detail(id),
+      queryFn: () => getJson<ProjectDetail>(`/projects/${id}`),
+      refetchInterval: 3000,
+    })),
+  });
+
+  const assignedIds = new Set<number>();
+  for (const query of detailQueries) {
+    for (const video of query.data?.videos ?? []) assignedIds.add(video.id);
+  }
+
+  const detailError =
+    detailQueries.find((query) => query.isError)?.error ?? null;
+
+  return {
+    assignedIds,
+    isPending:
+      projectsQuery.isPending ||
+      detailQueries.some((query) => query.isPending),
+    error: projectsQuery.error ?? detailError,
+    refetch: () => {
+      void projectsQuery.refetch();
+      for (const query of detailQueries) void query.refetch();
+    },
+  };
+}
+
+export function useUnassignedVideos() {
+  const videosQuery = useVideos();
+  const index = useProjectVideoIndex();
+  const videos = (videosQuery.data ?? []).filter(
+    (video) => !index.assignedIds.has(video.id),
+  );
+
+  return {
+    videos,
+    isPending: videosQuery.isPending || index.isPending,
+    error: videosQuery.error ?? index.error,
+    refetch: () => {
+      void videosQuery.refetch();
+      index.refetch();
+    },
+  };
+}

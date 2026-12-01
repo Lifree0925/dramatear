@@ -1,0 +1,313 @@
+"""四层拆解卡片的 Pydantic 模型。
+
+字段与《视频拆解AI工作流文档》第 2 节对齐；枚举值用 Literal 收紧，
+让 Provider 的 JSON Schema 能直接约束模型输出，避免自由文本漂移。
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+# 工作流文档 2.2 / 2.4 的固定词表；prompt 与统计代码共用同一份定义。
+HOOK_CATEGORIES: tuple[str, ...] = (
+    "危机",
+    "反转",
+    "揭秘",
+    "误会",
+    "新角色新威胁",
+    "情感未决",
+)
+HookCategory = Literal["危机", "反转", "揭秘", "误会", "新角色新威胁", "情感未决"]
+EngineName = Literal["逆袭", "虐恋", "复仇", "身份错位"]
+EpisodeFunction = Literal["定调", "任务", "升温", "中点", "情绪债最大", "高潮"]
+ShotType = Literal["近景", "中景", "过肩", "对切"]
+VictoryType = Literal["小胜", "中胜", "大胜"]
+DebtSugarType = Literal["debt", "sugar", "neutral"]
+
+
+class StrictCard(BaseModel):
+    """卡片基类：拒绝未定义字段，防止模型夹带解释性文字。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class EvidenceRef(StrictCard):
+    """可抽检的证据引用：集号 + 秒级区间 + 输入中真实存在的帧名。"""
+
+    ep: int = Field(ge=1, description="集号")
+    t: tuple[float, float] = Field(description="[起始秒, 结束秒]，必须来自输入的时间戳")
+    frames: list[str] = Field(
+        default_factory=list,
+        description="帧文件名，只能使用输入里给出的帧名；无帧时留空",
+    )
+
+    @field_validator("t")
+    @classmethod
+    def _validate_time_range(cls, value: tuple[float, float]) -> tuple[float, float]:
+        if value[0] < 0 or value[1] < value[0]:
+            raise ValueError("时间范围必须满足 0 <= 起始秒 <= 结束秒")
+        return value
+
+
+class OnScreenText(StrictCard):
+    """画面文字观察。"""
+
+    burned_subtitle: str = Field(default="", description="画面上烧录的字幕原文")
+    ui_overlay: str = Field(default="", description="平台 UI 文字（账号、标签、贴纸等）")
+    conflict_with_dialog: bool = Field(
+        default=False,
+        description="画面文字与台词/字幕内容矛盾时为 true",
+    )
+
+    @field_validator("burned_subtitle", "ui_overlay", mode="before")
+    @classmethod
+    def _none_to_empty(cls, value: object) -> object:
+        # 多模态模型对「无文字」常输出 null 而非空字符串
+        return "" if value is None else value
+
+
+class SceneCard(StrictCard):
+    """L1 场景卡：只记录帧上可观察的事实。"""
+
+    scene_id: str = Field(pattern=r"^EP\d+-S\d+$", description="场景 ID，如 EP1-S1")
+    who: list[str] = Field(default_factory=list, description="画面中出现的角色名或「未知角色」")
+    location: str = Field(default="", description="场景/地点/光线时段")
+    physical_action: str = Field(
+        default="",
+        description="静态帧可推断的动作与站位关系，不写帧间连续动作",
+    )
+    emotion: list[str] = Field(default_factory=list, description="画面可见的主要角色表情情绪")
+    wardrobe_props: list[str] = Field(
+        default_factory=list,
+        description="可用于角色锚点的服装道具特征",
+    )
+    shot_type: ShotType = Field(description="近景/中景/过肩/对切")
+    on_screen_text: OnScreenText = Field(default_factory=OnScreenText)
+    review: bool = Field(default=False, description="角色身份不确定时标红")
+    evidence: EvidenceRef
+
+    @field_validator("location", "physical_action", mode="before")
+    @classmethod
+    def _none_to_empty(cls, value: object) -> object:
+        # 与 OnScreenText 同理：模型对「无法观察」可能输出 null
+        return "" if value is None else value
+
+
+class Beat(StrictCard):
+    """L2 集节拍：1–3 句，可落到场景与时间戳。"""
+
+    seq: int = Field(ge=1, description="节拍序号，从 1 开始")
+    summary: str = Field(min_length=1, max_length=300, description="1–3 句节拍摘要")
+    scene_refs: list[str] = Field(
+        default_factory=list,
+        description="引用的场景 ID；L1 跳过时按对话轮次降级，可留空",
+    )
+    t: tuple[float, float] = Field(description="[起始秒, 结束秒]")
+
+    @field_validator("t")
+    @classmethod
+    def _validate_time_range(cls, value: tuple[float, float]) -> tuple[float, float]:
+        if value[0] < 0 or value[1] < value[0]:
+            raise ValueError("时间范围必须满足 0 <= 起始秒 <= 结束秒")
+        return value
+
+
+class EndingHook(StrictCard):
+    """L2 结尾钩子：六分类 + 1–5 强度。"""
+
+    category: HookCategory
+    strength: int = Field(ge=1, le=5, description="悬念强度 1–5")
+    evidence: EvidenceRef
+
+
+class DebtSugarNet(StrictCard):
+    """L2 本集债/糖净值。"""
+
+    type: DebtSugarType = Field(description="debt=加债，sugar=发糖，neutral=基本持平")
+    content: str = Field(min_length=1, description="具体的债或糖内容")
+    public_witness: bool = Field(default=False, description="该债/糖是否有公开见证人")
+    evidence: EvidenceRef
+
+
+class EpisodeCard(StrictCard):
+    """L2 集卡。"""
+
+    ep: int = Field(ge=1)
+    beats: list[Beat] = Field(min_length=1)
+    ep_function: EpisodeFunction
+    ending_hook: EndingHook
+    debt_sugar_net: DebtSugarNet
+    reversal_count: int = Field(ge=0)
+    reversal_positions: list[int] = Field(
+        default_factory=list,
+        description="发生反转的节拍 seq 列表",
+    )
+    conflict: bool = Field(
+        default=False,
+        description="官方简介与视频内容冲突时为 true，交人工裁决",
+    )
+
+    @model_validator(mode="after")
+    def _validate_reversals(self) -> "EpisodeCard":
+        if self.reversal_count != len(self.reversal_positions):
+            raise ValueError("reversal_count 必须等于 reversal_positions 的数量")
+        for position in self.reversal_positions:
+            if position < 1 or position > len(self.beats):
+                raise ValueError("reversal_positions 必须是已有节拍的 seq")
+        return self
+
+
+class EstablishedAt(StrictCard):
+    """债务立债时刻：集号 + 单点时间戳。"""
+
+    ep: int = Field(ge=1)
+    t: float = Field(ge=0, description="立债时刻（秒）")
+
+
+class Escalation(StrictCard):
+    """债务加码事件，必须能回溯到集号与时间戳。"""
+
+    content: str = Field(min_length=1)
+    ep: int = Field(ge=1)
+    t: float = Field(ge=0)
+
+
+class DebtItem(StrictCard):
+    """L3 情绪债账本条目。"""
+
+    content: str = Field(min_length=1, description="债的具体内容")
+    established_at: EstablishedAt
+    witnesses: list[str] = Field(default_factory=list, description="见证人")
+    escalations: list[Escalation] = Field(
+        default_factory=list,
+        description="加码事件；单集样本没有跨集加码时留空",
+    )
+    expected_payoff_episode: int | None = Field(
+        default=None,
+        ge=1,
+        description="预计兑现集号；单集样本无法判断时为 null",
+    )
+
+
+class InfoGapWhen(StrictCard):
+    """信息差发生时刻。"""
+
+    ep: int = Field(ge=1)
+    t: float = Field(ge=0, description="发生时刻（秒）")
+
+
+class InfoGap(StrictCard):
+    """L3 信息差账本条目。"""
+
+    who_knows_what: str = Field(min_length=1, description="谁在何时知道了什么")
+    when: InfoGapWhen
+    audience_knows_more: bool = Field(description="观众是否比角色多知道")
+
+
+class VillainEscalation(StrictCard):
+    """L3 反派加码序列条目。"""
+
+    content: str = Field(min_length=1)
+    ep: int = Field(ge=1)
+    t: float = Field(ge=0)
+
+
+class VictoryBeat(StrictCard):
+    """L3 小胜/中胜/大胜节奏表条目。"""
+
+    type: VictoryType
+    ep: int = Field(ge=1)
+    evidence: EvidenceRef
+
+
+class ArcCard(StrictCard):
+    """L3 弧卡；单集素材下只保留可证实的账本，标 partial。"""
+
+    debts: list[DebtItem] = Field(default_factory=list)
+    info_gaps: list[InfoGap] = Field(default_factory=list)
+    villain_escalations: list[VillainEscalation] = Field(default_factory=list)
+    victory_rhythm: list[VictoryBeat] = Field(default_factory=list)
+    partial: bool = Field(default=False, description="单集样本的降级弧卡标记")
+
+
+class EngineMatch(StrictCard):
+    """L4 引擎识别：可多标，每个引擎必须附判断依据的集号。"""
+
+    engine: EngineName
+    evidence_eps: list[int] = Field(min_length=1, description="判断依据所在集号")
+
+
+class HookSample(StrictCard):
+    """L4 逐集钩子样本。"""
+
+    ep: int = Field(ge=1)
+    category: HookCategory
+    strength: int = Field(ge=1, le=5)
+
+
+class HookAnalysis(StrictCard):
+    """L4 追更钩子分析。"""
+
+    per_episode: list[HookSample] = Field(default_factory=list)
+    intensity_curve_note: str = Field(
+        default="",
+        description="悬念强度曲线与高潮兑现节奏的描述",
+    )
+
+
+class BorrowItem(StrictCard):
+    """L4 借鉴清单条目（10 问）。"""
+
+    q_no: int = Field(ge=1, le=10, description="问题编号 1–10，第 9 问固定为「集末钩子怎么留」")
+    question: str = Field(min_length=1)
+    answer: str = Field(min_length=1)
+    evidence: EvidenceRef = Field(description="支撑答案的集号+时间戳+帧名引用")
+
+
+def empty_hook_distribution() -> dict[str, int]:
+    """六分类全量计数，保证统计面板始终拿到完整键。"""
+
+    return {category: 0 for category in HOOK_CATEGORIES}
+
+
+class ShowCard(StrictCard):
+    """L4 全剧卡；单集样本时 partial=true，分布统计只代表单集。"""
+
+    engines: list[EngineMatch] = Field(default_factory=list)
+    hook_analysis: HookAnalysis
+    hook_distribution: dict[HookCategory, int] = Field(
+        default_factory=empty_hook_distribution,
+        description="六分类钩子计数，六个键必须齐全",
+    )
+    hook_distribution_note: str = Field(
+        default="",
+        description="单集样本时注明「单集样本，分布统计需多集」",
+    )
+    borrow_checklist: list[BorrowItem] = Field(default_factory=list)
+    partial: bool = Field(default=False, description="单集样本的降级全剧卡标记")
+
+    @field_validator("hook_distribution")
+    @classmethod
+    def _complete_hook_distribution(cls, value: dict[str, int]) -> dict[str, int]:
+        # 模型可能只给出现过的分类；统计口径要求六类齐全，缺失按 0 补齐。
+        completed = empty_hook_distribution()
+        for category, count in value.items():
+            if count < 0:
+                raise ValueError("钩子分类计数不能为负数")
+            completed[category] = count
+        return completed
+
+    @model_validator(mode="after")
+    def _validate_checklist(self) -> "ShowCard":
+        numbers = [item.q_no for item in self.borrow_checklist]
+        if len(numbers) != len(set(numbers)):
+            raise ValueError("借鉴清单 q_no 不能重复")
+        question9 = next(
+            (item for item in self.borrow_checklist if item.q_no == 9),
+            None,
+        )
+        if question9 is not None and "集末钩子怎么留" not in question9.question:
+            raise ValueError("第 9 问必须是「集末钩子怎么留」")
+        return self

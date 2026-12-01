@@ -1,0 +1,12 @@
+"""健康检查：供桌面壳判断 sidecar 是否就绪。"""
+
+from fastapi import APIRouter
+
+from app import __version__
+
+router = APIRouter(tags=["health"])
+
+
+@router.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok", "name": "dramatear", "version": __version__}

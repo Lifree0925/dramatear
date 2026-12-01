@@ -1,0 +1,32 @@
+[package]
+name = "dramatear"
+version = "0.1.0"
+description = "DramaTear 爆剧视频 AI 拆解软件桌面应用"
+authors = ["you"]
+license = ""
+repository = ""
+edition = "2021"
+rust-version = "1.90"
+
+# 其余清单字段说明见：https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "dramatear_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7.6", features = [] }
+
+[dependencies]
+rand = "0.8"
+base64 = "0.22"
+reqwest = { version = "0.12", features = ["blocking"] }
+tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
+serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+log = "0.4"
+tauri = { version = "2.12.7", features = [] }
+tauri-plugin-log = "2"
+tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-process = "2"
