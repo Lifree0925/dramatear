@@ -71,3 +71,7 @@ Thumbs.db
 desktop.ini
 .idea/
 .vscode/
+
+# 设计工具与本地产品上下文（不随应用发布）
+/.impeccable/
+/PRODUCT.md
