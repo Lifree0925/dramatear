@@ -58,7 +58,7 @@ try {
   }
   & $sevenZip l -ba $installerPath *>> $archiveLog
   $listing = Get-Content $archiveLog -Raw
-  foreach ($name in @("dramatear.exe", "dramatear-backend.exe")) {
+  foreach ($name in @("dramatear.exe", "dramatear-backend.exe", "_internal\python312.dll")) {
     if ($listing -notmatch [regex]::Escape($name)) {
       throw "安装包内缺少 $name"
     }
@@ -115,6 +115,9 @@ try {
       throw "安装后的文件未签名：$exe（status=$($sig.Status)）"
     }
     Write-Host "安装文件：$exe；大小=$((Get-Item $exe).Length)；签名状态=$($sig.Status)；签名者=$($sig.SignerCertificate.Subject)"
+  }
+  if (-not (Test-Path (Join-Path $installDir "_internal\python312.dll"))) {
+    throw "onedir 后端缺少 _internal/python312.dll"
   }
 
   # 5) 用隔离数据目录启动真实桌面应用，等待 sidecar 写入端口与令牌。

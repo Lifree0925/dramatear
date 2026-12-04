@@ -71,8 +71,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
-          Copy-Item backend/dist/dramatear-backend.exe `
+          Copy-Item backend/dist/dramatear-backend/dramatear-backend.exe `
             src-tauri/binaries/dramatear-backend-x86_64-pc-windows-msvc.exe -Force
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries/_internal | Out-Null
+          Copy-Item backend/dist/dramatear-backend/_internal/* src-tauri/binaries/_internal/ -Recurse -Force
 
       - name: Tauri build
         shell: bash
@@ -116,6 +118,8 @@ jobs:
           Copy-Item src-tauri/target/release/dramatear.exe portable/
           # Tauri 运行时按 sidecar 名称查找 dramatear-backend.exe，便携包不能带 target triple 后缀
           Copy-Item src-tauri/binaries/dramatear-backend-x86_64-pc-windows-msvc.exe portable/dramatear-backend.exe
+          New-Item -ItemType Directory -Force -Path portable/_internal | Out-Null
+          Copy-Item backend/dist/dramatear-backend/_internal/* portable/_internal/ -Recurse -Force
           $readme = @(
             "DramaTear portable test build (v${env:TAG})",
             "解压后直接运行 dramatear.exe，无需安装。",

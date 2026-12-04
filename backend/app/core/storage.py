@@ -18,7 +18,13 @@ _EXCLUDED = {POINTER_NAME, "backend.lock", "backend.lock.guard", _DB_NAME,
 
 def storage_state(bootstrap: Path) -> dict:
     try:
-        state = json.loads((bootstrap / POINTER_NAME).read_text(encoding="utf-8"))
+        raw = (bootstrap / POINTER_NAME).read_bytes()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            # NSIS 安装器的 Unicode 页面以 UTF-16LE 写入，需兼容中文路径。
+            text = raw.decode("utf-16")
+        state = json.loads(text)
         active = Path(state["active_path"])
         pending = state.get("pending_path")
         if pending is not None and not Path(pending).is_absolute():

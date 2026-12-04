@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller one-file 构建：单文件自包含，直接作为 Tauri externalBin 分发
+# PyInstaller onedir 构建：安装目录已包含运行库，启动时无需从大 exe 重复解包。
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
@@ -52,12 +52,20 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="dramatear-backend",
     debug=False,
     strip=False,
     upx=False,
     console=False,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="dramatear-backend",
 )

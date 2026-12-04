@@ -36,14 +36,14 @@ python -m venv .venv-build
 & .venv-build\Scripts\python.exe -m pip install --upgrade pip
 & .venv-build\Scripts\python.exe -m pip install .
 & .venv-build\Scripts\python.exe -m pip install pyinstaller
-& .venv-build\Scripts\pyinstaller.exe pyinstaller.spec
+& .venv-build\Scripts\pyinstaller.exe --noconfirm --clean --distpath dist pyinstaller.spec
 
-$builtExe = Join-Path (Get-Location) "dist\dramatear-backend.exe"
+$builtExe = Join-Path (Get-Location) "dist\dramatear-backend\dramatear-backend.exe"
 if (-not (Test-Path $builtExe)) {
-  throw "PyInstaller 未生成 one-file sidecar：$builtExe"
+  throw "PyInstaller 未生成 onedir sidecar：$builtExe"
 }
 $size = (Get-Item $builtExe).Length
-if ($size -lt 10MB) {
+if ($size -lt 1MB -or -not (Test-Path (Join-Path (Join-Path (Split-Path $builtExe) "_internal") "python312.dll"))) {
   throw "PyInstaller sidecar 体积异常（$size bytes）：$builtExe"
 }
-Write-Host "sidecar built: $builtExe ($size bytes)"
+Write-Host "sidecar built: $builtExe ($size bytes; runtime files stay in _internal)"

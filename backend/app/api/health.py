@@ -10,3 +10,8 @@ router = APIRouter(tags=["health"])
 @router.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "name": "dramatear", "version": __version__}
+
+
+@router.get("/api/ready")
+def ready() -> dict[str, str]:
+    return {"status": "ready", "name": "dramatear", "version": __version__}

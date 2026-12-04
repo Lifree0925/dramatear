@@ -1,7 +1,7 @@
 /** 热播榜 API：TikTok 短剧美国榜、选集与下载任务进度。 */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, deleteJson, getJson, postForm, postJson } from "./client";
+import { ApiError, deleteJson, getJson, postJson } from "./client";
 
 const TRENDING_STALE_TIME = 5 * 60_000;
 const JOB_POLL_MS = 1000;
@@ -30,6 +30,9 @@ export interface TrendingListPayload {
 
 export interface TrendingSessionPayload {
   configured: boolean;
+  binding: boolean;
+  browser: "chrome" | "edge" | null;
+  error: string | null;
 }
 
 export interface TrendingEpisode {
@@ -96,17 +99,15 @@ export function useTrendingSession() {
     queryFn: () => getJson<TrendingSessionPayload>("/trending/session"),
     retry: (failureCount, error) =>
       !(error instanceof ApiError && error.status < 500) && failureCount < 2,
+    refetchInterval: (query) => query.state.data?.binding ? 1000 : false,
   });
 }
 
-export function useImportTrendingSession() {
+export function useBindTrendingSession() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (file: File) => {
-      const form = new FormData();
-      form.append("file", file);
-      return postForm<void>("/trending/session", form);
-    },
+    mutationFn: (browser: "chrome" | "edge") =>
+      postJson<TrendingSessionPayload>("/trending/session", { browser }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: trendingKeys.session });
       void queryClient.invalidateQueries({ queryKey: trendingKeys.shortdrama });

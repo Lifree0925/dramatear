@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
@@ -20,11 +20,10 @@ from app.trending.covers import (
     full_cover_path,
 )
 from app.trending.cookies import (
-    MAX_SESSION_BYTES,
     TrendingAuthError,
-    has_session,
-    import_session,
     remove_session,
+    session_state,
+    start_binding,
 )
 from app.trending.download import create_download_job, get_download_job
 from app.trending.scraper import TrendingFetchError, fetch_episodes, fetch_ranking
@@ -39,6 +38,10 @@ class DownloadEpisode(BaseModel):
     ep: int = Field(ge=1)
     item_id: str = Field(min_length=1, max_length=_ID_MAX)
     author_unique_id: str = Field(min_length=1, max_length=200)
+
+
+class BrowserBinding(BaseModel):
+    browser: Literal["chrome", "edge"]
 
 
 class DownloadRequest(BaseModel):
@@ -66,28 +69,26 @@ def _call_upstream(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
 
 
 @router.get("/session")
-def get_session_status() -> dict[str, bool]:
-    return {"configured": has_session()}
+def get_session_status() -> dict[str, Any]:
+    return session_state()
 
 
-@router.post("/session", status_code=204)
-def upload_session(file: UploadFile = File(...)) -> Response:
+@router.post("/session", status_code=202)
+def bind_session(payload: BrowserBinding) -> dict[str, Any]:
     try:
-        import_session(file.file.read(MAX_SESSION_BYTES + 1))
+        return start_binding(payload.browser)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except OSError as exc:
-        raise HTTPException(status_code=409, detail="无法保存会话，请检查数据目录权限") from exc
-    return Response(status_code=204)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.delete("/session", status_code=204)
-def delete_session() -> Response:
+def delete_session() -> None:
     try:
         remove_session()
     except OSError as exc:
         raise HTTPException(status_code=409, detail="无法移除会话，请检查数据目录权限") from exc
-    return Response(status_code=204)
 
 
 @router.get("/shortdrama")

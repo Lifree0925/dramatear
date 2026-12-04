@@ -1,6 +1,75 @@
 ; DramaTear 安装钩子：覆盖前清理残留 sidecar，安装后把关键文件缺失从「静默失败」变成可定位错误。
 ; 该文件只被 Tauri NSIS 安装器 include，不参与应用运行时。
 
+!include nsDialogs.nsh
+!include LogicLib.nsh
+!include StrFunc.nsh
+${StrRep}
+
+Var DTDataDirectory
+Var DTDataDirectoryInput
+Var DTDataDirectoryBrowse
+
+!macro NSIS_HOOK_PREFINISHPAGE
+  Page custom DTDataDirectoryPageCreate DTDataDirectoryPageLeave "" DTDataDirectoryPagePre
+!macroend
+
+Function DTDataDirectoryPagePre
+  IfSilent dtDataDirectorySkipPage
+  IfFileExists "$APPDATA\com.dramatear.desktop\data-location.json" dtDataDirectorySkipPage
+  Return
+dtDataDirectorySkipPage:
+  Abort
+FunctionEnd
+
+Function DTDataDirectoryPageCreate
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 22u "数据位置 / Data location"
+  Pop $0
+  ${NSD_CreateLabel} 0 25u 100% 25u "视频、任务和报告将保存在此文件夹。可在设置中迁移。"
+  Pop $0
+  ${NSD_CreateText} 0 52u 77% 13u "$APPDATA\com.dramatear.desktop"
+  Pop $DTDataDirectoryInput
+  ${NSD_CreateButton} 79% 52u 21% 14u "浏览… / Browse"
+  Pop $DTDataDirectoryBrowse
+  ${NSD_OnClick} $DTDataDirectoryBrowse DTDataDirectoryBrowseClick
+  nsDialogs::Show
+FunctionEnd
+
+Function DTDataDirectoryBrowseClick
+  ${NSD_GetText} $DTDataDirectoryInput $0
+  nsDialogs::SelectFolderDialog "选择数据位置 / Select data location" "$0"
+  Pop $1
+  StrCmp $1 "error" dtDataDirectoryBrowseDone
+  StrCmp $1 "" dtDataDirectoryBrowseDone
+  ${NSD_SetText} $DTDataDirectoryInput "$1"
+dtDataDirectoryBrowseDone:
+FunctionEnd
+
+Function DTDataDirectoryPageLeave
+  ${NSD_GetText} $DTDataDirectoryInput $DTDataDirectory
+  ${If} $DTDataDirectory == ""
+    MessageBox MB_ICONEXCLAMATION|MB_OK "请选择数据保存目录 / Choose a data folder."
+    Abort
+  ${EndIf}
+  ${StrRep} $DTDataDirectory $DTDataDirectory "$\\" "/"
+  ${StrRep} $0 $APPDATA "$\\" "/"
+  StrCpy $1 "$0/com.dramatear.desktop"
+  StrCmp /I $DTDataDirectory $1 dtDataDirectoryUnchanged
+
+  CreateDirectory "$APPDATA\com.dramatear.desktop"
+  FileOpen $0 "$APPDATA\com.dramatear.desktop\data-location.json.tmp" w
+  FileWriteUTF16LE /BOM $0 "{$\"active_path$\":$\"$1$\",$\"pending_path$\":$\"$DTDataDirectory$\",$\"error$\":null}"
+  FileClose $0
+  Rename "$APPDATA\com.dramatear.desktop\data-location.json.tmp" "$APPDATA\com.dramatear.desktop\data-location.json"
+
+dtDataDirectoryUnchanged:
+FunctionEnd
+
 !macro DT_WRITE_INSTALL_CHECK_MESSAGE
   FileOpen $9 "$TEMP\dramatear-install-check.log" w
   FileWrite $9 "$INSTDIR$\r$\n"

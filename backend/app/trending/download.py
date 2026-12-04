@@ -112,7 +112,7 @@ def _attach_to_project(
 
 def _download_one(
     db_factory: Callable[[], Any],
-    cookie_path: Path,
+    cookie_text: str,
     drama_title: str,
     episode: dict[str, Any],
     work_dir: Path,
@@ -129,7 +129,7 @@ def _download_one(
     url = f"https://www.tiktok.com/@{author}/video/{item_id}"
     options = {
         # yt-dlp 会写回 cookie jar，避免覆盖或在用户移除后重建会话文件。
-        "cookiefile": io.StringIO(cookie_path.read_text(encoding="utf-8")),
+        "cookiefile": io.StringIO(cookie_text),
         "format": "mp4/best",
         "outtmpl": str(work_dir / "%(id)s.%(ext)s"),
         "quiet": True,
@@ -174,22 +174,22 @@ def _run_job(
     try:
         work_dir.mkdir(parents=True, exist_ok=True)
         try:
-            cookie_path = sync_cookiefile()
+            cookie_text = sync_cookiefile()
             cookie_error: str | None = None
         except TrendingAuthError as exc:
-            cookie_path = None
+            cookie_text = None
             cookie_error = str(exc)
 
         for episode in episodes:
             ep = int(episode.get("ep") or 0)
-            if cookie_error or cookie_path is None:
+            if cookie_error or cookie_text is None:
                 _finish_item(job_id, ep, status="failed", error=cookie_error)
                 continue
             _update_item(job_id, ep, status="downloading", error=None)
             try:
                 video_id, attach_error = _download_one(
                     db_factory,
-                    cookie_path,
+                    cookie_text,
                     drama_title,
                     episode,
                     work_dir,

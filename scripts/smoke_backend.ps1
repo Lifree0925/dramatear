@@ -1,7 +1,7 @@
 # Windows 启动冒烟测试：全新数据目录实际拉起 sidecar，验证健康检查与单实例锁。
 # 用法：pwsh -File scripts/smoke_backend.ps1 [-BackendPath <exe>]
 param(
-  [string]$BackendPath = "backend/dist/dramatear-backend.exe"
+  [string]$BackendPath = "backend/dist/dramatear-backend/dramatear-backend.exe"
 )
 
 $ErrorActionPreference = "Stop"

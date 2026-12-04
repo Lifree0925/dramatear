@@ -5,13 +5,13 @@ $root = Split-Path $PSScriptRoot -Parent
 & (Join-Path $PSScriptRoot "build_backend.ps1")
 & (Join-Path $PSScriptRoot "build_frontend.ps1")
 
-# PyInstaller 当前使用 one-file，产物是单个 exe；不要沿用旧 one-folder 路径。
-$backendExe = Join-Path $root "backend\dist\dramatear-backend.exe"
+# PyInstaller 使用 onedir，sidecar 与 _internal 运行目录必须一起分发。
+$backendExe = Join-Path $root "backend\dist\dramatear-backend\dramatear-backend.exe"
 if (-not (Test-Path $backendExe)) {
-  throw "后端 sidecar 不存在：$backendExe（请检查 PyInstaller one-file 构建是否成功）"
+  throw "后端 sidecar 不存在：$backendExe（请检查 PyInstaller onedir 构建是否成功）"
 }
-if ((Get-Item $backendExe).Length -lt 10MB) {
-  throw "后端 sidecar 体积异常，可能构建不完整：$backendExe"
+if ((Get-Item $backendExe).Length -lt 1MB -or -not (Test-Path (Join-Path (Join-Path (Split-Path $backendExe) "_internal") "python312.dll"))) {
+  throw "后端 sidecar 或运行库缺失：$backendExe"
 }
 
 $targetTriple = "x86_64-pc-windows-msvc"
@@ -19,6 +19,10 @@ $binDir = Join-Path $root "src-tauri\binaries"
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 $sidecar = Join-Path $binDir "dramatear-backend-$targetTriple.exe"
 Copy-Item $backendExe $sidecar -Force
+$runtimeDir = Join-Path $binDir "_internal"
+if (Test-Path $runtimeDir) { Remove-Item $runtimeDir -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
+Copy-Item (Join-Path (Join-Path (Split-Path $backendExe) "_internal") "*") $runtimeDir -Recurse -Force
 if (-not (Test-Path $sidecar)) {
   throw "sidecar 复制失败：$sidecar"
 }

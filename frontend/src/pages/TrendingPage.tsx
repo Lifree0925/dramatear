@@ -1,6 +1,7 @@
 /** 热播榜页：TikTok 短剧美国榜，支持选集下载到工作台。 */
 
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import {
@@ -11,14 +12,14 @@ import {
   ImageOff,
   Maximize2,
   RefreshCw,
-  Upload,
+  Globe2,
   X,
   XCircle,
   type LucideIcon,
 } from "lucide-react";
 import {
   useDownloadJob,
-  useImportTrendingSession,
+  useBindTrendingSession,
   useRemoveTrendingSession,
   useRefreshTrending,
   useStartTrendingDownload,
@@ -28,6 +29,7 @@ import {
   type DownloadJobItem,
   type TrendingDrama,
   type TrendingEpisode,
+  trendingKeys,
 } from "../api/trending";
 import { useCreateProject } from "../api/projects";
 import { PageShell } from "../components/PageShell";
@@ -66,14 +68,23 @@ const JOB_ITEM_META: Record<
 };
 
 export default function TrendingPage() {
+  const queryClient = useQueryClient();
   const dramasQuery = useTrendingDramas();
   const sessionQuery = useTrendingSession();
   const refresh = useRefreshTrending();
-  const importSession = useImportTrendingSession();
+  const bindSession = useBindTrendingSession();
   const removeSession = useRemoveTrendingSession();
-  const sessionFileRef = useRef<HTMLInputElement>(null);
+  const [browser, setBrowser] = useState<"chrome" | "edge">("chrome");
   const [downloading, setDownloading] = useState<TrendingDrama | null>(null);
   const [preview, setPreview] = useState<TrendingDrama | null>(null);
+  const sessionConfigured = sessionQuery.data?.configured ?? false;
+
+  useEffect(() => {
+    if (sessionConfigured) {
+      void queryClient.invalidateQueries({ queryKey: trendingKeys.shortdrama });
+    }
+  }, [queryClient, sessionConfigured]);
+
   const data = dramasQuery.data;
   const items = data?.items ?? [];
 
@@ -96,38 +107,46 @@ export default function TrendingPage() {
       }
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={sessionFileRef}
-            type="file"
-            accept=".txt,text/plain"
-            className="hidden"
-            aria-label="选择 TikTok 会话文件"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (file) importSession.mutate(file);
-            }}
-          />
-          {sessionQuery.data?.configured && (
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => removeSession.mutate()}
-              disabled={removeSession.isPending || importSession.isPending}
-            >
-              {removeSession.isPending ? <Spinner /> : <X />}
-              移除会话
-            </Button>
+          {sessionQuery.data?.binding ? (
+            <>
+              <span role="status" className="flex items-center gap-2 text-xs text-(--color-muted)">
+                <Spinner />
+                正在等待 {sessionQuery.data.browser === "edge" ? "Edge" : "Chrome"} 登录
+              </span>
+              <Button type="button" variant="ghost" onClick={() => removeSession.mutate()} disabled={removeSession.isPending}>
+                {removeSession.isPending ? <Spinner /> : <X />}
+                取消
+              </Button>
+            </>
+          ) : sessionQuery.data?.configured ? (
+            <>
+              <span className="flex items-center gap-1.5 text-xs text-emerald-600">
+                <Globe2 size={14} />
+                已关联 {sessionQuery.data.browser === "edge" ? "Edge" : "Chrome"}
+              </span>
+              <Button type="button" variant="ghost" onClick={() => removeSession.mutate()} disabled={removeSession.isPending}>
+                {removeSession.isPending ? <Spinner /> : <X />}
+                解除关联
+              </Button>
+            </>
+          ) : (
+            <>
+              <select
+                aria-label="浏览器"
+                value={browser}
+                onChange={(event) => setBrowser(event.target.value as "chrome" | "edge")}
+                className="h-8 rounded-md border border-input bg-background px-2 text-sm"
+                disabled={bindSession.isPending || removeSession.isPending}
+              >
+                <option value="chrome">Chrome</option>
+                <option value="edge">Edge</option>
+              </select>
+              <Button type="button" variant="outline" onClick={() => bindSession.mutate(browser)} disabled={bindSession.isPending || removeSession.isPending}>
+                {bindSession.isPending ? <Spinner /> : <Globe2 />}
+                关联 TikTok
+              </Button>
+            </>
           )}
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => sessionFileRef.current?.click()}
-            disabled={importSession.isPending || removeSession.isPending}
-          >
-            {importSession.isPending ? <Spinner /> : <Upload />}
-            {importSession.isPending ? "导入中…" : "导入会话"}
-          </Button>
           <Button
             type="button"
             variant="outline"
@@ -147,11 +166,12 @@ export default function TrendingPage() {
             onRetry={() => void sessionQuery.refetch()}
           />
         )}
-        {(importSession.isError || removeSession.isError) && (
+        {(bindSession.isError || removeSession.isError) && (
           <ErrorNotice
-            message={errorMessage(importSession.error ?? removeSession.error)}
+            message={errorMessage(bindSession.error ?? removeSession.error)}
           />
         )}
+        {sessionQuery.data?.error && <ErrorNotice message={sessionQuery.data.error} />}
         {refresh.isError && (
           <ErrorNotice
             message={errorMessage(refresh.error)}

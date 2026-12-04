@@ -42,40 +42,58 @@ def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     data_dir = tmp_path / "dt_data"
     data_dir.mkdir()
     monkeypatch.setattr(settings, "data_dir", data_dir)
+    with cookies_mod._lock:
+        cookies_mod._state.update(configured=False, binding=False, browser=None, error=None)
+        cookies_mod._thread = None
+        cookies_mod._cancel.clear()
     return data_dir
 
 
-def test_session_upload_filters_and_never_returns_credentials(client: TestClient) -> None:
-    url = "/api/trending/session"
-    assert client.get(url).json() == {"configured": False}
-    raw = (
-        "# Netscape HTTP Cookie File\n"
-        "#HttpOnly_.tiktok.com\tTRUE\t/\tTRUE\t0\tsessionid\tsynthetic-value\n"
-        ".not-tiktok.com\tTRUE\t/\tTRUE\t0\tother\tforeign-value\n"
-        ".tiktok.com\tTRUE\t/\tTRUE\t1\texpired\tstale-value\n"
-    )
-    uploaded = client.post(url, files={"file": ("session.txt", raw, "text/plain")})
-    assert uploaded.status_code == 204
-    assert uploaded.content == b""
-    assert client.get(url).json() == {"configured": True}
-    saved = sync_cookiefile().read_text(encoding="utf-8")
-    assert "foreign-value" not in saved and "stale-value" not in saved
-    assert cookies_mod.get_playwright_cookies() == [{
-        "domain": ".tiktok.com", "path": "/", "secure": True, "httpOnly": True,
-        "expires": -1, "name": "sessionid", "value": "synthetic-value",
+def test_browser_session_stays_in_profile_and_unbind_removes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = cookies_mod._profile_path("edge")
+    profile.mkdir(parents=True)
+    (profile / "Preferences").write_text("synthetic browser state")
+    cookies = [{
+        "domain": ".tiktok.com", "name": "sessionid", "value": "synthetic-value",
+        "path": "/", "secure": True, "httpOnly": True,
     }]
+    cookies_mod._save_browser_marker("edge")
+    browser_cookies = cookies_mod._browser_cookies
+    monkeypatch.setattr(cookies_mod, "_browser_cookies", lambda: ("edge", cookies))
+    assert cookies_mod.session_state()["configured"] is True
+    assert cookies_mod.session_state()["browser"] == "edge"
+    cookie_text = sync_cookiefile()
+    assert "synthetic-value" in cookie_text
+    assert cookies_mod.get_playwright_cookies() == cookies
+    assert not (settings.data_dir / "trending" / "session.txt").exists()
 
-    for bad in [".other.com\tTRUE\t/\tTRUE\t0\tx\tsecret", "x" * (256 * 1024 + 1)]:
-        response = client.post(url, files={"file": ("session.txt", bad, "text/plain")})
-        assert response.status_code == 400
-        assert "secret" not in response.text
-        assert sync_cookiefile().read_text(encoding="utf-8") == saved
-
-    assert client.delete(url).status_code == 204
-    assert client.get(url).json() == {"configured": False}
-    assert not cookies_mod.cookie_file_path().exists()
+    cookies_mod.remove_session()
+    assert not cookies_mod._browser_marker_path().exists()
+    assert not profile.exists()
+    assert cookies_mod.session_state()["configured"] is False
+    monkeypatch.setattr(cookies_mod, "_browser_cookies", browser_cookies)
     with pytest.raises(TrendingAuthError, match=AUTH_ERROR_MESSAGE):
         sync_cookiefile()
+
+
+def test_browser_session_api_starts_only_supported_browsers(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(trending_api, "start_binding", lambda browser: calls.append(browser) or {
+        "configured": False, "binding": True, "browser": browser, "error": None,
+    })
+    url = "/api/trending/session"
+    assert client.get(url).json()["configured"] is False
+    for browser in ("chrome", "edge"):
+        response = client.post(url, json={"browser": browser})
+        assert response.status_code == 202
+        assert response.json()["binding"] is True
+    invalid = client.post(url, json={"browser": "default"})
+    assert invalid.status_code == 422
+    assert calls == ["chrome", "edge"]
 
 
 def test_ranking_cache_ttl_and_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -389,8 +407,7 @@ def _wait_job(job_id: str, timeout: float = 3.0) -> dict:
 def test_download_job_marks_partial_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    cookie = tmp_path / "cookies.txt"
-    cookie.write_text("# Netscape HTTP Cookie File\n")
+    cookie = "# Netscape HTTP Cookie File\n"
     monkeypatch.setattr(download_mod, "sync_cookiefile", lambda: cookie)
 
     def fake_download_one(
@@ -550,8 +567,7 @@ def _patch_offline_download(
     *,
     failing_ep: int | None = None,
 ) -> None:
-    cookie = tmp_path / "cookies.txt"
-    cookie.write_text("# Netscape HTTP Cookie File\n")
+    cookie = "# Netscape HTTP Cookie File\n"
     monkeypatch.setattr(download_mod, "sync_cookiefile", lambda: cookie)
     monkeypatch.setattr(download_mod, "YoutubeDL", _FakeYDL)
 

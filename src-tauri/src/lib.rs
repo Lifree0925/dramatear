@@ -5,7 +5,7 @@
 //! 启动复用，不产生进程堆积。
 
 use std::io::Write;
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -108,17 +108,22 @@ fn get_backend_status(state: State<'_, BackendState>) -> BackendStatus {
 
 /// 重启本地 sidecar：沿用原端口/令牌，前端无需丢弃已缓存的 API 配置。
 #[tauri::command]
-fn restart_backend(app: AppHandle, state: State<'_, BackendState>) -> Result<(), String> {
+fn restart_backend(
+    app: AppHandle,
+    state: State<'_, BackendState>,
+    force: bool,
+) -> Result<(), String> {
     let mut process = state
         .process
         .try_lock()
         .map_err(|_| "本地服务正在重启，请稍候".to_string())?;
-    if backend_healthy(state.port, &state.token) {
+    if !force && backend_healthy(state.port, &state.token) {
         return Ok(());
     }
     let log_path = sidecar_log_path(Path::new(&state.data_dir));
     append_log(&log_path, "[restart] 应用内重启本地服务");
     stop_backend(&state, &mut process);
+    wait_for_port_release(state.port);
     *process = spawn_sidecar(&app, state.port, &state.token, &state.data_dir, &log_path)?;
     Ok(())
 }
@@ -202,6 +207,17 @@ fn find_free_port() -> Option<u16> {
         .ok()
         .and_then(|l| l.local_addr().ok())
         .map(|a| a.port())
+}
+
+fn wait_for_port_release(port: u16) {
+    let target = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if TcpStream::connect_timeout(&target, Duration::from_millis(100)).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// 每次启动生成高强度随机会话令牌（32 字符）。
@@ -340,12 +356,12 @@ fn stop_backend(state: &BackendState, process: &mut BackendProcess) {
 
 fn try_reuse_existing_backend(data_dir: &Path) -> Option<(u16, String, u32)> {
     let mut lock = read_backend_lock(data_dir)?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + Duration::from_millis(900);
     while std::time::Instant::now() < deadline {
         if backend_healthy(lock.0, &lock.1) {
             return Some(lock);
         }
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(100));
         lock = read_backend_lock(data_dir)?;
     }
     // 元数据归持有目录锁的后端更新，探测超时也可能是对方仍在迁移数据库。
@@ -378,13 +394,13 @@ fn backend_healthy(port: u16, token: &str) -> bool {
     let Ok(client) = reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(700))
+        .timeout(Duration::from_millis(200))
         .build()
     else {
         return false;
     };
     client
-        .get(format!("http://127.0.0.1:{port}/api/projects"))
+        .get(format!("http://127.0.0.1:{port}/api/ready"))
         .header("x-auth-token", token)
         .send()
         .map(|r| r.status().is_success())

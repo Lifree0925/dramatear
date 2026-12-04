@@ -4,6 +4,7 @@
 """
 
 import sys
+import sqlite3
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -68,6 +69,7 @@ def run_migrations_if_needed() -> None:
 
     from alembic import command
     from alembic.config import Config
+    from alembic.script import ScriptDirectory
 
     if getattr(sys, "frozen", False):
         base = Path(sys._MEIPASS)  # noqa: SLF001 PyInstaller 资源目录
@@ -79,6 +81,17 @@ def run_migrations_if_needed() -> None:
     cfg = Config(str(base / "alembic.ini"))
     cfg.set_main_option("script_location", str(base / "migrations"))
     cfg.set_main_option("sqlalchemy.url", settings.database_url)
+    heads = set(ScriptDirectory.from_config(cfg).get_heads())
+    try:
+        with sqlite3.connect(settings.data_dir / "dramatear.db") as connection:
+            current = {
+                row[0]
+                for row in connection.execute("SELECT version_num FROM alembic_version")
+            }
+        if heads and current == heads:
+            return
+    except sqlite3.Error:
+        pass
     command.upgrade(cfg, "head")
 
 

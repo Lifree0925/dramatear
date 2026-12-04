@@ -8,15 +8,12 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
   Cpu,
-  FolderOpen,
   RefreshCw,
   Save,
   X,
@@ -49,6 +46,7 @@ import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "../lib/format";
 import { APP_VERSION } from "../lib/version";
+import { StorageSettings } from "../components/StorageSettings";
 
 const MODEL_PRESETS = [
   "glm-5.3-flash",
@@ -126,7 +124,7 @@ const HELP_SECTIONS: { title: string; items: string[] }[] = [
     title: "热播榜",
     items: [
       "数据来自 TikTok 官方 Short Dramas 美国榜，榜单缓存 1 小时。",
-      "抓取会复用本机 Chrome 的 TikTok 登录态；使用前请先在 Chrome 登录 TikTok。",
+      "关联 Chrome 或 Edge 中的 TikTok 账号后，可通过真实浏览器会话获取榜单与剧集。",
       "选集下载会按剧名自动创建项目，视频直接归入该项目并写入集号。",
       "封面会缓存到本地数据目录，封面签名过期也不影响列表与详情展示。",
     ],
@@ -152,12 +150,6 @@ const HELP_SECTIONS: { title: string; items: string[] }[] = [
     ],
   },
 ];
-
-interface StorageInfo {
-  data_dir: string;
-  config_path: string;
-  uses_custom_dir: boolean;
-}
 
 interface LayerDrafts {
   visual: string;
@@ -626,19 +618,11 @@ export default function SettingsPage() {
   const settingsQuery = useModelSettings();
   const saveMutation = useSaveModelSettings();
   const settings = settingsQuery.data;
-  const isTauriEnv = isTauri();
 
   const [activePanel, setActivePanel] = useState<"help" | "models" | null>(null);
   const [saved, setSaved] = useState(false);
   const [updateNotice, setUpdateNotice] = useState(false);
   const savedTimer = useRef<number | null>(null);
-
-  const storageQuery = useQuery({
-    queryKey: ["settings", "storage-info"],
-    queryFn: () => invoke<StorageInfo>("get_storage_info"),
-    enabled: isTauriEnv,
-    staleTime: 60_000,
-  });
 
   useEffect(() => {
     return () => {
@@ -666,11 +650,6 @@ export default function SettingsPage() {
       },
     });
   };
-
-  const dataPath = isTauriEnv
-    ? (storageQuery.data?.data_dir ??
-      (storageQuery.isError ? "读取失败" : "读取中…"))
-    : "由 DT_DATA_DIR 控制";
 
   const modelConfigured = settings?.default_model.has_api_key ?? false;
   const modelStatus = settingsQuery.isError
@@ -728,25 +707,7 @@ export default function SettingsPage() {
           />
           <Separator />
 
-          <div className="flex w-full items-center gap-4 px-5 py-4">
-            <FolderOpen
-              size={18}
-              aria-hidden="true"
-              className="shrink-0 text-(--color-muted)"
-            />
-            <span className="min-w-0 flex-1">
-              <span className="block text-sm font-medium">数据位置</span>
-              <span className="mt-0.5 block text-xs text-(--color-muted)">
-                项目、视频与报告保存目录
-              </span>
-            </span>
-            <span
-              className="max-w-[52%] truncate font-mono text-xs text-(--color-muted)"
-              title={dataPath}
-            >
-              {dataPath}
-            </span>
-          </div>
+          <StorageSettings />
 
           <Separator />
 

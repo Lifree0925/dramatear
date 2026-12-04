@@ -1,6 +1,7 @@
 """离线验证数据目录迁移。"""
 
 import os
+import json
 import sqlite3
 from pathlib import Path
 
@@ -93,3 +94,18 @@ def test_missing_active_directory_does_not_create_empty_database(tmp_path: Path)
         migrate_pending_storage(source, lock_data_directory)
     assert not target.exists()
     assert storage_state(source)["active_path"] == str(target)
+
+
+def test_storage_state_reads_installer_utf16_pointer(tmp_path: Path):
+    active = tmp_path / "中文数据目录"
+    target = tmp_path / "新数据目录"
+    payload = {
+        "active_path": str(active),
+        "pending_path": str(target),
+        "error": None,
+    }
+    (tmp_path / "data-location.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-16"
+    )
+
+    assert storage_state(tmp_path) == payload
