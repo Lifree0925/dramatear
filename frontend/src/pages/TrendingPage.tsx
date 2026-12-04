@@ -8,6 +8,7 @@ import {
   Clock3,
   Download,
   Flame,
+  Globe2,
   ImageOff,
   Maximize2,
   Database,
@@ -21,10 +22,12 @@ import {
   useDownloadJob,
   useSetTrendingBrowser,
   useRefreshTrending,
+  useSetTrendingProxy,
   useStartTrendingDownload,
   useTrendingDramas,
   useTrendingEpisodes,
   useTrendingBrowser,
+  useTrendingProxy,
   type DownloadJobItem,
   type TrendingBrowser,
   type TrendingDrama,
@@ -68,16 +71,35 @@ const JOB_ITEM_META: Record<
 
 export default function TrendingPage() {
   const browserQuery = useTrendingBrowser();
-  const dramasQuery = useTrendingDramas(browserQuery.isSuccess);
+  const proxyQuery = useTrendingProxy();
+  const settingsReady = browserQuery.isSuccess && proxyQuery.isSuccess;
+  const dramasQuery = useTrendingDramas(settingsReady);
   const refresh = useRefreshTrending();
   const setBrowser = useSetTrendingBrowser();
+  const setProxy = useSetTrendingProxy();
   const clearCache = useClearTrendingCache();
+  const proxyInput = useRef<HTMLInputElement>(null);
   const [downloading, setDownloading] = useState<TrendingDrama | null>(null);
   const [preview, setPreview] = useState<TrendingDrama | null>(null);
   const browser: TrendingBrowser = browserQuery.data?.browser ?? "system";
+  const savedProxy = proxyQuery.data?.proxy;
 
   const data = dramasQuery.data;
   const items = data?.items ?? [];
+  const collecting = refresh.isPending || setProxy.isPending;
+
+  const collect = async () => {
+    if (!settingsReady || collecting) return;
+    try {
+      const requestedProxy = proxyInput.current?.value.trim() ?? "";
+      if (requestedProxy !== (savedProxy ?? "")) {
+        await setProxy.mutateAsync(requestedProxy);
+      }
+      await refresh.mutateAsync();
+    } catch {
+      // 具体错误由下方状态提示展示
+    }
+  };
 
   return (
     <PageShell
@@ -109,21 +131,36 @@ export default function TrendingPage() {
               setBrowser.mutate(choice);
             }}
             className="h-8 rounded-md border border-input bg-background px-2 text-sm"
-            disabled={!browserQuery.isSuccess || setBrowser.isPending}
+            disabled={!settingsReady || setBrowser.isPending || collecting}
           >
             <option value="system">默认浏览器</option>
             <option value="chrome">Chrome</option>
             <option value="edge">Edge</option>
             <option value="firefox">Firefox</option>
           </select>
+          <div className="relative">
+            <Globe2 className="pointer-events-none absolute top-2 left-2 size-4 text-(--color-muted)" />
+            <input
+              key={savedProxy ?? "proxy-loading"}
+              ref={proxyInput}
+              aria-label="代理地址"
+              defaultValue={savedProxy ?? ""}
+              placeholder="代理 http://127.0.0.1:7897"
+              className="h-8 w-56 rounded-md border border-input bg-background pr-2 pl-8 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+              disabled={!settingsReady || collecting}
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+            />
+          </div>
           <Button
             type="button"
             variant="outline"
-            onClick={() => refresh.mutate()}
-            disabled={refresh.isPending || clearCache.isPending}
+            onClick={() => void collect()}
+            disabled={!settingsReady || collecting || clearCache.isPending}
           >
-            {refresh.isPending ? <Spinner /> : <RefreshCw />}
-            {refresh.isPending ? "正在采集…" : "开始采集"}
+            {collecting ? <Spinner /> : <RefreshCw />}
+            {refresh.isPending ? "正在采集…" : setProxy.isPending ? "保存代理…" : "开始采集"}
           </Button>
           <Button
             type="button"
@@ -138,15 +175,18 @@ export default function TrendingPage() {
       }
     >
       <div className="space-y-4">
-        {browserQuery.isError && (
+        {(browserQuery.isError || proxyQuery.isError) && (
           <ErrorNotice
-            message={errorMessage(browserQuery.error)}
-            onRetry={() => void browserQuery.refetch()}
+            message={errorMessage(browserQuery.error ?? proxyQuery.error)}
+            onRetry={() => {
+              if (browserQuery.isError) void browserQuery.refetch();
+              if (proxyQuery.isError) void proxyQuery.refetch();
+            }}
           />
         )}
-        {(setBrowser.isError || clearCache.isError) && (
+        {(setBrowser.isError || setProxy.isError || clearCache.isError) && (
           <ErrorNotice
-            message={errorMessage(setBrowser.error ?? clearCache.error)}
+            message={errorMessage(setBrowser.error ?? setProxy.error ?? clearCache.error)}
           />
         )}
         {refresh.isError && (
@@ -164,7 +204,7 @@ export default function TrendingPage() {
             onRetry={() => void dramasQuery.refetch()}
           />
         ) : items.length === 0 ? (
-          <EmptyState icon={Flame} title="暂无热播数据" />
+          <EmptyState icon={Flame} title="点击开始采集获取热播数据" />
         ) : (
           <Card className="gap-0 py-0">
             {items.map((drama) => (

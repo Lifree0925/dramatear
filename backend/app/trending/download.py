@@ -138,10 +138,9 @@ def _download_one(
         "no_warnings": True,
         "noprogress": True,
         "noplaylist": True,
+        # 空字符串会让 yt-dlp 显式禁用环境变量代理。
+        "proxy": collection_proxy() or "",
     }
-    proxy = collection_proxy()
-    if proxy:
-        options["proxy"] = proxy
     with YoutubeDL(options) as ydl:
         ydl.extract_info(url, download=True)
 

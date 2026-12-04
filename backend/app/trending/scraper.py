@@ -202,12 +202,19 @@ def _scrape_ranking() -> tuple[list[dict[str, Any]], str | None]:
     return _parse_ranking(captured[0]), updated_label
 
 
-def fetch_ranking(*, refresh: bool = False) -> dict[str, Any]:
-    """返回榜单；默认优先使用 7 天内的本地缓存。"""
+def fetch_ranking(*, refresh: bool = False, cache_only: bool = False) -> dict[str, Any]:
+    """返回榜单；cache_only 只读本地缓存，避免页面加载时自动联网。"""
     if not refresh:
         cached = cache.load_ranking()
         if cached is not None:
             return {**cached, "from_cache": True}
+        if cache_only:
+            return {
+                "fetched_at": "",
+                "updated_label": None,
+                "items": [],
+                "from_cache": True,
+            }
 
     try:
         items, updated_label = _scrape_ranking()

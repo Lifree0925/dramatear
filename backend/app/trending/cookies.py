@@ -6,13 +6,13 @@ import json
 import logging
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import time
 import webbrowser
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from app.core.config import settings
 
@@ -37,32 +37,8 @@ def _read_browser() -> str:
     return browser if browser in {"system", "chrome", "edge", "firefox"} else "system"
 
 
-def _windows_system_proxy() -> str | None:
-    if sys.platform != "win32":
-        return None
-    try:
-        import winreg
-
-        key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-        )
-        enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
-        server, _ = winreg.QueryValueEx(key, "ProxyServer")
-        winreg.CloseKey(key)
-    except OSError:
-        return None
-    if not enabled:
-        return None
-    choices = {}
-    for entry in str(server).split(";"):
-        if "=" in entry:
-            scheme, address = entry.split("=", 1)
-            choices[scheme.lower()] = address
-    selected = choices.get("https") or choices.get("http") or str(server).strip()
-    if not selected:
-        return None
-    return selected if "://" in selected else f"http://{selected}"
+def _proxy_marker_path() -> Path:
+    return settings.data_dir / "trending" / "proxy.txt"
 
 
 def _browser_user_data(browser: str) -> Path:
@@ -196,18 +172,44 @@ def _ensure_browser_available(browser: str) -> None:
 
 
 def collection_proxy() -> str | None:
-    system_proxy = _windows_system_proxy()
-    if system_proxy:
-        return system_proxy
-    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"):
-        value = os.environ.get(name, "").strip()
-        if value:
-            return value if "://" in value else f"http://{value}"
     try:
-        with socket.create_connection(("127.0.0.1", 7897), timeout=0.2):
-            return "http://127.0.0.1:7897"
+        return _proxy_marker_path().read_text(encoding="utf-8").strip() or None
     except OSError:
         return None
+
+
+def proxy_preference() -> str:
+    return collection_proxy() or ""
+
+
+def set_proxy(raw_proxy: str) -> dict[str, str]:
+    value = raw_proxy.strip()
+    path = _proxy_marker_path()
+    if not value:
+        path.unlink(missing_ok=True)
+        return {"proxy": ""}
+
+    candidate = value if "://" in value else f"http://{value}"
+    parsed = urlsplit(candidate)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        raise ValueError("代理地址仅支持 http:// 或 https://")
+    if parsed.username or parsed.password:
+        raise ValueError("代理地址不能包含账号或密码")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("代理端口无效") from exc
+    if not parsed.hostname or not port:
+        raise ValueError("代理地址需包含主机和端口，例如 http://127.0.0.1:7897")
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        raise ValueError("代理地址不能包含路径、查询参数或片段")
+
+    normalized = urlunsplit((parsed.scheme.lower(), parsed.netloc, "", "", ""))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(normalized, encoding="utf-8")
+    os.replace(temp, path)
+    return {"proxy": normalized}
 
 
 def browser_preference() -> str:
@@ -314,9 +316,8 @@ def launch_collection_browser(playwright: Any) -> tuple[Any, Any]:
             "headless": True,
             "args": ["--disable-blink-features=AutomationControlled"],
             "ignore_default_args": ["--enable-automation"],
+            "proxy": {"server": proxy} if proxy else {"server": "direct://"},
         }
-        if proxy:
-            options["proxy"] = {"server": proxy}
         instance = playwright.chromium.launch(**options)
     try:
         version = str(instance.version)
@@ -379,7 +380,7 @@ def classify_browser_error(exc: Exception) -> str:
         "proxy authentication required",
         "err_proxy_auth_unsupported",
     )):
-        return "代理连接失败，请检查 Clash Verge 是否运行并开启系统代理后重试"
+        return "代理连接失败，请检查手动填写的代理地址以及 Clash Verge 是否运行"
     if any(token in message for token in (
         "err_internet_disconnected",
         "err_name_not_resolved",

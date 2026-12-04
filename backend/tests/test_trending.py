@@ -120,22 +120,45 @@ def test_linux_system_browser_resolution_uses_xdg_settings(
     assert cookies_mod._resolve_browser("system") == "chrome"
 
 
-def test_windows_system_proxy_takes_priority_over_environment(
+def test_manual_proxy_is_the_only_configured_proxy_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake_winreg = SimpleNamespace(
-        HKEY_CURRENT_USER=1,
-        OpenKey=lambda *_args: "internet-settings",
-        QueryValueEx=lambda _key, name: (1, 0)
-        if name == "ProxyEnable"
-        else ("127.0.0.1:7900", 0),
-        CloseKey=lambda _key: None,
-    )
-    monkeypatch.setattr(cookies_mod.sys, "platform", "win32")
-    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7897")
 
+    assert cookies_mod.collection_proxy() is None
+    assert cookies_mod.set_proxy("127.0.0.1:7900") == {
+        "proxy": "http://127.0.0.1:7900"
+    }
     assert cookies_mod.collection_proxy() == "http://127.0.0.1:7900"
+    assert cookies_mod.set_proxy("") == {"proxy": ""}
+    assert cookies_mod.collection_proxy() is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "socks5://127.0.0.1:7897",
+        "http://user:pass@127.0.0.1:7897",
+        "http://127.0.0.1",
+        "http://127.0.0.1:7897/path",
+    ],
+)
+def test_manual_proxy_rejects_unsupported_values(value: str) -> None:
+    with pytest.raises(ValueError):
+        cookies_mod.set_proxy(value)
+
+
+def test_manual_proxy_api_roundtrip(client: TestClient) -> None:
+    assert client.get("/api/trending/proxy").json() == {"proxy": ""}
+
+    saved = client.put("/api/trending/proxy", json={"proxy": "127.0.0.1:7900"})
+    assert saved.status_code == 200
+    assert saved.json() == {"proxy": "http://127.0.0.1:7900"}
+    assert client.get("/api/trending/proxy").json() == saved.json()
+
+    invalid = client.put("/api/trending/proxy", json={"proxy": "ftp://127.0.0.1:21"})
+    assert invalid.status_code == 400
+    assert client.put("/api/trending/proxy", json={"proxy": ""}).json() == {"proxy": ""}
 
 
 def test_manual_cache_clear_api_reports_removed_entries(
@@ -158,6 +181,23 @@ def test_ranking_cache_ttl_and_roundtrip(monkeypatch: pytest.MonkeyPatch) -> Non
 
     os.utime(path, (old, old))
     assert cache.load_ranking() is None
+
+
+def test_ranking_cache_only_never_scrapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        scraper,
+        "_scrape_ranking",
+        lambda: pytest.fail("cache_only 不应启动浏览器"),
+    )
+
+    assert scraper.fetch_ranking(cache_only=True) == {
+        "fetched_at": "",
+        "updated_label": None,
+        "items": [],
+        "from_cache": True,
+    }
 
 
 def test_cache_expiry_and_manual_clear_remove_ranking_episodes_and_covers(
@@ -323,6 +363,7 @@ def test_collection_uses_selected_chromium_channel_and_cookies(
         "headless": True,
         "args": ["--disable-blink-features=AutomationControlled"],
         "ignore_default_args": ["--enable-automation"],
+        "proxy": {"server": "direct://"},
     }]
 def test_parse_episode_items_assigns_sequential_episodes() -> None:
     payload = {
@@ -367,6 +408,28 @@ def test_ranking_api_contract(
     assert body["updated_label"] == "Updated on Dec 2, 14:00"
     assert body["items"][0]["rank"] == 1
     assert calls == {"refresh": True}
+
+
+def test_ranking_api_cache_only_avoids_network_collection(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, bool] = {}
+
+    def fake_fetch_ranking(*, refresh: bool = False, cache_only: bool = False) -> dict:
+        captured.update(refresh=refresh, cache_only=cache_only)
+        return {
+            "fetched_at": "",
+            "updated_label": None,
+            "from_cache": True,
+            "items": [],
+        }
+
+    monkeypatch.setattr(trending_api, "fetch_ranking", fake_fetch_ranking)
+    response = client.get("/api/trending/shortdrama?cache_only=true")
+
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+    assert captured == {"refresh": False, "cache_only": True}
 
 
 def test_ranking_api_auth_error_is_409(

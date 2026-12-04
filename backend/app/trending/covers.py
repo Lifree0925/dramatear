@@ -104,6 +104,7 @@ def ensure_cover(
             "headers": {"Referer": TIKTOK_REFERER},
             "timeout": DOWNLOAD_TIMEOUT_SECONDS,
             "follow_redirects": True,
+            "trust_env": False,
         }
         proxy = collection_proxy()
         if proxy:
@@ -150,6 +151,7 @@ def ensure_full_cover(
             "headers": {"Referer": TIKTOK_REFERER},
             "timeout": FULL_DOWNLOAD_TIMEOUT_SECONDS,
             "follow_redirects": True,
+            "trust_env": False,
         }
         proxy = collection_proxy()
         if proxy:

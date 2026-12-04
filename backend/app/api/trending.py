@@ -19,7 +19,13 @@ from app.trending.covers import (
     ensure_full_cover,
     full_cover_path,
 )
-from app.trending.cookies import TrendingAuthError, browser_preference, set_browser
+from app.trending.cookies import (
+    TrendingAuthError,
+    browser_preference,
+    proxy_preference,
+    set_browser,
+    set_proxy,
+)
 from app.trending.download import create_download_job, get_download_job
 from app.trending.scraper import TrendingFetchError, fetch_episodes, fetch_ranking
 
@@ -37,6 +43,10 @@ class DownloadEpisode(BaseModel):
 
 class BrowserChoice(BaseModel):
     browser: str
+
+
+class ProxyChoice(BaseModel):
+    proxy: str = Field(max_length=500)
 
 
 class DownloadRequest(BaseModel):
@@ -81,13 +91,28 @@ def put_browser_preference(payload: BrowserChoice) -> dict[str, str]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@router.get("/proxy")
+def get_proxy_preference() -> dict[str, str]:
+    return {"proxy": proxy_preference()}
+
+
+@router.put("/proxy")
+def put_proxy_preference(payload: ProxyChoice) -> dict[str, str]:
+    try:
+        return set_proxy(payload.proxy)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.delete("/cache")
 def delete_trending_cache() -> dict[str, int]:
     return {"removed": cache.clear_cache()}
 
 
 @router.get("/shortdrama")
-def get_shortdrama(refresh: bool = False) -> dict[str, Any]:
+def get_shortdrama(refresh: bool = False, cache_only: bool = False) -> dict[str, Any]:
+    if cache_only:
+        return _call_upstream(fetch_ranking, refresh=False, cache_only=True)
     return _call_upstream(fetch_ranking, refresh=refresh)
 
 

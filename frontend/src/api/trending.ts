@@ -30,6 +30,7 @@ export interface TrendingListPayload {
 
 export type TrendingBrowser = "system" | "chrome" | "edge" | "firefox";
 export interface TrendingBrowserPayload { browser: TrendingBrowser; }
+export interface TrendingProxyPayload { proxy: string; }
 
 export interface TrendingEpisode {
   ep: number;
@@ -77,6 +78,7 @@ export interface DownloadJob {
 export const trendingKeys = {
   shortdrama: ["trending", "shortdrama"] as const,
   browser: ["trending", "browser"] as const,
+  proxy: ["trending", "proxy"] as const,
   episodes: (dramaId: string, firstItemId: string, authorUniqueId: string) =>
     [
       "trending",
@@ -116,6 +118,24 @@ export function useSetTrendingBrowser() {
   });
 }
 
+export function useTrendingProxy() {
+  return useQuery({
+    queryKey: trendingKeys.proxy,
+    queryFn: () => getJson<TrendingProxyPayload>("/trending/proxy"),
+  });
+}
+
+export function useSetTrendingProxy() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (proxy: string) =>
+      putJson<TrendingProxyPayload>("/trending/proxy", { proxy }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: trendingKeys.proxy });
+    },
+  });
+}
+
 export function useClearTrendingCache() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -134,7 +154,8 @@ export function useClearTrendingCache() {
 export function useTrendingDramas(enabled = true) {
   return useQuery({
     queryKey: trendingKeys.shortdrama,
-    queryFn: () => getJson<TrendingListPayload>("/trending/shortdrama"),
+    // 页面加载只读取本地缓存；联网采集必须由用户点击“开始采集”触发。
+    queryFn: () => getJson<TrendingListPayload>("/trending/shortdrama?cache_only=true"),
     staleTime: TRENDING_STALE_TIME,
     enabled,
   });
