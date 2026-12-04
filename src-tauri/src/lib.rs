@@ -27,6 +27,7 @@ struct BackendState {
     token: String,
     data_dir: String,
     process: Mutex<BackendProcess>,
+    workbench_ready: AtomicBool,
 }
 
 enum BackendProcess {
@@ -42,6 +43,16 @@ enum BackendProcess {
 #[tauri::command]
 fn get_backend_config(state: State<'_, BackendState>) -> (u16, String) {
     (state.port, state.token.clone())
+}
+
+#[tauri::command]
+fn mark_workbench_ready(state: State<'_, BackendState>) {
+    if !state.workbench_ready.swap(true, Ordering::SeqCst) {
+        append_log(
+            &sidecar_log_path(Path::new(&state.data_dir)),
+            "[ui] workbench ready",
+        );
+    }
 }
 
 /// 后端诊断状态：进程存活、端口、sidecar 日志尾部（前端连接失败时展示，便于用户/技术人员定位）。
@@ -514,6 +525,7 @@ pub fn run() {
                     token: existing_token,
                     data_dir: data_dir.to_string_lossy().to_string(),
                     process: Mutex::new(BackendProcess::Reused(existing_pid)),
+                    workbench_ready: AtomicBool::new(false),
                 });
                 return Ok(());
             }
@@ -545,11 +557,13 @@ pub fn run() {
                 token,
                 data_dir,
                 process: Mutex::new(process),
+                workbench_ready: AtomicBool::new(false),
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_backend_config,
+            mark_workbench_ready,
             get_backend_status,
             restart_backend,
             get_storage_info,

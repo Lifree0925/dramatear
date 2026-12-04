@@ -1,5 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ArrowRight, Clapperboard, FolderKanban, Plus } from "lucide-react";
 import { PageShell } from "../components/PageShell";
 import { ProjectStatusTag } from "../components/ProjectStatus";
@@ -34,6 +35,11 @@ export default function WorkbenchPage() {
 
   const projects = projectsQuery.data ?? [];
   const showEmpty = projectsQuery.isSuccess && projects.length === 0;
+  useEffect(() => {
+    if (projectsQuery.isSuccess && isTauri()) {
+      void invoke("mark_workbench_ready").catch(() => {});
+    }
+  }, [projectsQuery.isSuccess]);
   const description =
     projects.length > 0 ? `${projects.length} 个项目` : undefined;
 
