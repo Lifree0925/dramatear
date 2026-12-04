@@ -2,7 +2,7 @@
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..\backend")
 
-# Windows static ffmpeg 随 sidecar 分发，用户机器无需预装。
+# Windows ffmpeg 及其运行时 DLL 随 sidecar 分发，用户机器无需预装。
 # 已存在则复用：CI 可能已由 workflow 的下载步骤提前落盘，本地重复执行也不重复下载。
 $ffmpegDir = Join-Path (Get-Location) "binaries\win"
 $ffmpegExe = Join-Path $ffmpegDir "ffmpeg.exe"
@@ -20,6 +20,8 @@ if (-not (Test-Path $ffmpegExe)) {
     }
     New-Item -ItemType Directory -Force -Path $ffmpegDir | Out-Null
     Copy-Item $candidate.FullName $ffmpegExe -Force
+    Get-ChildItem -Path $candidate.DirectoryName -Filter "*.dll" -File |
+      Copy-Item -Destination $ffmpegDir -Force
   } finally {
     Remove-Item -LiteralPath $zip, $extractDir -Recurse -Force -ErrorAction SilentlyContinue
   }
@@ -28,6 +30,7 @@ if (-not (Test-Path $ffmpegExe)) {
   throw "Windows ffmpeg 缺失：$ffmpegExe"
 }
 Write-Host "ffmpeg ready: $ffmpegExe ($((Get-Item $ffmpegExe).Length) bytes)"
+Write-Host "ffmpeg runtime DLLs: $((Get-ChildItem -Path $ffmpegDir -Filter '*.dll' -File | Measure-Object).Count)"
 
 python -m venv .venv-build
 & .venv-build\Scripts\python.exe -m pip install --upgrade pip

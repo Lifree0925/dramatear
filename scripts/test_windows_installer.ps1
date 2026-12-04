@@ -42,6 +42,11 @@ function Stop-TestProcessTree {
 
 $appProcess = $null
 $oldDataDir = $env:DT_DATA_DIR
+$oldWebViewArgs = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+$debugListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+$debugListener.Start()
+$webViewDebugPort = ([System.Net.IPEndPoint]$debugListener.LocalEndpoint).Port
+$debugListener.Stop()
 try {
   # 1) 安装包自身必须是可读取的 NSIS 归档，且包含两个关键 exe。
   $sevenZip = (Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
@@ -119,6 +124,7 @@ try {
 
   # 5) 用隔离数据目录启动真实桌面应用，等待 sidecar 写入端口与令牌。
   $env:DT_DATA_DIR = $dataDir
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$webViewDebugPort"
   $appProcess = Start-Process -FilePath $appExe -PassThru
   $lockPath = Join-Path $dataDir "backend.lock"
   $lock = $null
@@ -144,6 +150,42 @@ try {
   }
   if (-not $lock) {
     throw "90 秒内未收到 sidecar 健康响应。`n$(Get-SidecarLogTail)"
+  }
+  $baseUri = "http://127.0.0.1:$($lock.port)"
+  try {
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri "$baseUri/api/settings/model" | Out-Null
+    throw "未携带令牌的受保护接口请求意外成功"
+  } catch {
+    if ($_.Exception.Response.StatusCode.value__ -ne 401) { throw }
+  }
+  $settings = Invoke-RestMethod -TimeoutSec 5 -Headers @{ "x-auth-token" = [string]$lock.token } `
+    -Uri "$baseUri/api/settings/model"
+  if ($null -eq $settings.default_model) {
+    throw "受保护的模型设置接口响应缺少 default_model"
+  }
+  Write-Host "sidecar 会话令牌校验通过"
+  $webViewSmoke = @'
+const { chromium } = require("./frontend/node_modules/playwright");
+(async () => {
+  const endpoint = `http://127.0.0.1:${process.env.DT_WEBVIEW_DEBUG_PORT}`;
+  const deadline = Date.now() + 30000;
+  let browser, page;
+  while (Date.now() < deadline && !page) {
+    if (!browser) browser = await chromium.connectOverCDP(endpoint, { timeout: 2000 }).catch(() => undefined);
+    page = browser?.contexts().flatMap((context) => context.pages())
+      .find((candidate) => /^https?:\/\/tauri\.localhost(?:\/|$)/.test(candidate.url()));
+    if (!page) await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  if (!page) throw new Error("Tauri WebView page is missing");
+  await page.getByText("先新建项目，再在项目内导入视频").waitFor({ state: "visible", timeout: 30000 });
+  console.log("Tauri WebView workbench rendered with backend data");
+  process.exit(0);
+})().catch((error) => { console.error(error); process.exit(1); });
+'@
+  $env:DT_WEBVIEW_DEBUG_PORT = "$webViewDebugPort"
+  $webViewSmoke | node
+  if ($LASTEXITCODE -ne 0) {
+    throw "安装后的 Tauri WebView 工作台冒烟失败"
   }
   if (-not (Get-Process -Id ([int]$lock.pid) -ErrorAction SilentlyContinue)) {
     throw "backend.lock 指向的后端进程不存在：pid=$($lock.pid)"
@@ -188,5 +230,11 @@ try {
 } finally {
   if ($appProcess) { Stop-TestProcessTree $appProcess }
   if ($oldDataDir) { $env:DT_DATA_DIR = $oldDataDir } else { Remove-Item Env:DT_DATA_DIR -ErrorAction SilentlyContinue }
+  if ($oldWebViewArgs) {
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $oldWebViewArgs
+  } else {
+    Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
+  }
+  Remove-Item Env:DT_WEBVIEW_DEBUG_PORT -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
 }

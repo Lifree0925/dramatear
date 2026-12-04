@@ -187,6 +187,10 @@ def get_video_file(video_id: int, db: Session = Depends(get_db)) -> FileResponse
     path = Path(raw_path)
     if not path.is_absolute():
         path = settings.data_dir / path
+    path = path.resolve()
+    data_root = settings.data_dir.resolve()
+    if not path.is_relative_to(data_root / "videos"):
+        raise HTTPException(status_code=404, detail="视频文件不存在")
     if not path.is_file():
         raise HTTPException(status_code=404, detail="视频文件不存在")
     media_type = _VIDEO_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")

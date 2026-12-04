@@ -17,8 +17,10 @@ function extractMessage(body: unknown, status: number): string {
     const { error, detail } = body as { error?: unknown; detail?: unknown };
     if (typeof error === "string" && error.trim()) return error;
     if (typeof detail === "string" && detail.trim()) {
-      // 后端鉴权中间件返回英文 unauthorized，前端统一转成可操作提示
-      return detail === "unauthorized" ? "认证失败，请重启应用后重试" : detail;
+      if (status === 401 || detail === "unauthorized") {
+        return "认证失败，请重启应用后重试";
+      }
+      return detail;
     }
     if (Array.isArray(detail)) {
       const messages = detail

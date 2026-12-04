@@ -11,16 +11,20 @@ import {
   ImageOff,
   Maximize2,
   RefreshCw,
+  Upload,
   X,
   XCircle,
   type LucideIcon,
 } from "lucide-react";
 import {
   useDownloadJob,
+  useImportTrendingSession,
+  useRemoveTrendingSession,
   useRefreshTrending,
   useStartTrendingDownload,
   useTrendingDramas,
   useTrendingEpisodes,
+  useTrendingSession,
   type DownloadJobItem,
   type TrendingDrama,
   type TrendingEpisode,
@@ -63,7 +67,11 @@ const JOB_ITEM_META: Record<
 
 export default function TrendingPage() {
   const dramasQuery = useTrendingDramas();
+  const sessionQuery = useTrendingSession();
   const refresh = useRefreshTrending();
+  const importSession = useImportTrendingSession();
+  const removeSession = useRemoveTrendingSession();
+  const sessionFileRef = useRef<HTMLInputElement>(null);
   const [downloading, setDownloading] = useState<TrendingDrama | null>(null);
   const [preview, setPreview] = useState<TrendingDrama | null>(null);
   const data = dramasQuery.data;
@@ -87,18 +95,63 @@ export default function TrendingPage() {
         )
       }
       actions={
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => refresh.mutate()}
-          disabled={refresh.isPending}
-        >
-          {refresh.isPending ? <Spinner /> : <RefreshCw />}
-          刷新
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={sessionFileRef}
+            type="file"
+            accept=".txt,text/plain"
+            className="hidden"
+            aria-label="选择 TikTok 会话文件"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) importSession.mutate(file);
+            }}
+          />
+          {sessionQuery.data?.configured && (
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => removeSession.mutate()}
+              disabled={removeSession.isPending || importSession.isPending}
+            >
+              {removeSession.isPending ? <Spinner /> : <X />}
+              移除会话
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => sessionFileRef.current?.click()}
+            disabled={importSession.isPending || removeSession.isPending}
+          >
+            {importSession.isPending ? <Spinner /> : <Upload />}
+            {importSession.isPending ? "导入中…" : "导入会话"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => refresh.mutate()}
+            disabled={refresh.isPending}
+          >
+            {refresh.isPending ? <Spinner /> : <RefreshCw />}
+            刷新
+          </Button>
+        </div>
       }
     >
       <div className="space-y-4">
+        {sessionQuery.isError && (
+          <ErrorNotice
+            message={errorMessage(sessionQuery.error)}
+            onRetry={() => void sessionQuery.refetch()}
+          />
+        )}
+        {(importSession.isError || removeSession.isError) && (
+          <ErrorNotice
+            message={errorMessage(importSession.error ?? removeSession.error)}
+          />
+        )}
         {refresh.isError && (
           <ErrorNotice
             message={errorMessage(refresh.error)}

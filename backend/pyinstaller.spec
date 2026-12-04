@@ -21,9 +21,10 @@ hiddenimports = collect_submodules("sqlalchemy.dialects.sqlite") + [
 # Playwright 自带的 Node 驱动必须随包分发，否则打包后启动浏览器会报错。
 _playwright_datas = collect_data_files("playwright", includes=["driver/**"])
 
-# ffmpeg 随包分发：用户机器不应要求预装 ffmpeg。
+# ffmpeg 及构建包提供的运行时 DLL 随包分发：用户机器不应要求预装 ffmpeg。
 # 目标目录保持 binaries/win 与开发目录一致，find_ffmpeg 才能在 _MEIPASS 下按同一相对路径命中。
 _ffmpeg = Path(SPECPATH) / "binaries" / "win" / "ffmpeg.exe"
+_ffmpeg_runtime_dlls = sorted(_ffmpeg.parent.glob("*.dll"))
 if not _ffmpeg.is_file():
     raise SystemExit(
         "缺少 backend/binaries/win/ffmpeg.exe；"
@@ -33,7 +34,7 @@ if not _ffmpeg.is_file():
 a = Analysis(
     ["app/main.py"],
     pathex=[],
-    binaries=[],
+    binaries=[(str(path), "binaries/win") for path in _ffmpeg_runtime_dlls],
     datas=[
         ("migrations", "migrations"),
         ("alembic.ini", "."),

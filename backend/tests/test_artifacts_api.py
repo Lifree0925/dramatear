@@ -138,6 +138,16 @@ def test_video_file_stream(client, engine, data_dir: Path) -> None:
     assert missing.json()["detail"] == "视频文件不存在"
 
 
+def test_video_file_rejects_path_outside_managed_video_directory(
+    client, engine, tmp_path: Path
+) -> None:
+    secret_file = tmp_path / "private.txt"
+    secret_file.write_text("private", encoding="utf-8")
+    _add_video(engine, file_path=str(secret_file))
+
+    assert client.get("/api/videos/1/file").status_code == 404
+
+
 def test_frame_served_and_traversal_rejected(client, engine, data_dir: Path) -> None:
     _add_video(engine)
     frame = data_dir / "work" / "1" / "frames" / "ep1_s1_0.3.jpg"

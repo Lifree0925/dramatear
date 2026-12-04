@@ -1,9 +1,4 @@
-"""抓取 TikTok 短剧美国热播榜与剧集列表。
-
-榜单/剧集接口依赖页面运行时生成的签名参数，直接请求 API 会被拒；因此必须用
-真实浏览器打开页面并监听 XHR 响应。每次抓取新开无头 Chromium 并注入本机
-Chrome 登录 cookie，浏览器用完即关，避免长驻进程泄漏资源。
-"""
+"""通过浏览器读取 TikTok 热播榜与剧集，使用用户主动导入的会话。"""
 
 from __future__ import annotations
 
@@ -29,11 +24,6 @@ EPISODE_PAGE = "https://www.tiktok.com/shortdrama/episode/{drama_id}/1?lang=en"
 RANKING_API_MARKER = "/api/drama/theme/drama_list/"
 EPISODE_API_MARKER = "/api/drama/episode/item_list/"
 
-# 固定 Windows Chrome UA：本机 Chrome 的 cookie 与 UA 匹配可降低风控概率
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
 RANKING_TIMEOUT_SECONDS = 45
 EPISODE_TIMEOUT_SECONDS = 25
 MAX_EPISODES = 10
@@ -57,7 +47,6 @@ def _browser_launch_kwargs() -> dict[str, Any]:
     """Windows 安装包不自带 Chromium，优先复用系统 Edge；其他平台用 Playwright 默认 chromium。"""
     kwargs: dict[str, Any] = {
         "headless": True,
-        "args": ["--headless=new", "--disable-blink-features=AutomationControlled"],
     }
     if sys.platform == "win32":
         kwargs["channel"] = "msedge"
@@ -85,7 +74,6 @@ def _launch_browser(playwright: Any):
 
 def _new_page(browser: Any, cookies: list[dict[str, Any]]) -> Page:
     context = browser.new_context(
-        user_agent=USER_AGENT,
         locale="en-US",
         viewport={"width": 1440, "height": 900},
     )
@@ -231,7 +219,7 @@ def _scrape_ranking(cookies: list[dict[str, Any]]) -> tuple[list[dict[str, Any]]
 
     if not captured:
         raise TrendingFetchError(
-            "抓取 TikTok 热播榜超时：请确认 Chrome 已登录 TikTok，并检查网络后重试"
+            "抓取 TikTok 热播榜超时：请检查网络或重新导入 TikTok 会话"
         )
     return _parse_ranking(captured[0]), updated_label
 
@@ -251,7 +239,7 @@ def fetch_ranking(*, refresh: bool = False) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 浏览器异常统一转成用户可读错误
         logger.warning("抓取 TikTok 热播榜失败：%s", exc)
         raise TrendingFetchError(
-            "抓取 TikTok 热播榜失败：请确认 Chrome 已登录 TikTok，并检查网络后重试"
+            "抓取 TikTok 热播榜失败：请检查网络或重新导入 TikTok 会话"
         ) from exc
 
     if not items:

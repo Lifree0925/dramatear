@@ -139,4 +139,10 @@ if __name__ == "__main__":
     # PyInstaller sidecar 入口：Tauri 通过 DT_PORT / DT_AUTH_TOKEN / DT_DATA_DIR 注入配置
     import uvicorn
 
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")
+    uvicorn.run(
+        app,
+        host="127.0.0.1",
+        port=settings.port,
+        log_level="info",
+        access_log=False,
+    )

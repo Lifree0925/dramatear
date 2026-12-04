@@ -7,6 +7,7 @@ TikTok 下载对并发敏感，且 import_video 会写 SQLite；串行最稳。�
 from __future__ import annotations
 
 import copy
+import io
 import logging
 import shutil
 import threading
@@ -127,7 +128,8 @@ def _download_one(
 
     url = f"https://www.tiktok.com/@{author}/video/{item_id}"
     options = {
-        "cookiefile": str(cookie_path),
+        # yt-dlp 会写回 cookie jar，避免覆盖或在用户移除后重建会话文件。
+        "cookiefile": io.StringIO(cookie_path.read_text(encoding="utf-8")),
         "format": "mp4/best",
         "outtmpl": str(work_dir / "%(id)s.%(ext)s"),
         "quiet": True,

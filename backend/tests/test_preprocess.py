@@ -266,6 +266,25 @@ def test_asr_retries_on_server_error(monkeypatch, tmp_path: Path) -> None:
     assert result[0]["text"] == "ok"
 
 
+@pytest.mark.parametrize("status", [401, 500])
+def test_asr_http_errors_do_not_expose_response_body(
+    monkeypatch, tmp_path: Path, status: int
+) -> None:
+    video = tmp_path / "clip.mp3"
+    video.write_bytes(b"fake-audio")
+    secret = "asr-secret-value"
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(status, text=f"echo {secret}")
+        )
+    )
+
+    with pytest.raises(asr_mod.AsrRequestError) as error:
+        asr_mod.transcribe(video, config=_asr_config(), client=client, retries=0)
+
+    assert secret not in str(error.value)
+
+
 def test_asr_config_falls_back_to_default_slot() -> None:
     row = SimpleNamespace(
         asr_base_url="",

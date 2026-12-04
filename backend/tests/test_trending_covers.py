@@ -15,7 +15,7 @@ from PIL import Image
 
 from app.api import trending as trending_api
 from app.core.config import settings
-from app.trending import cache, covers, scraper
+from app.trending import cache, covers
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +60,6 @@ def test_ensure_cover_downloads_and_builds_thumbnail(
     assert path is not None and path.is_file()
     assert calls[0][0] == "https://img.example/cover.jpg"
     assert calls[0][1]["headers"] == {
-        "User-Agent": scraper.USER_AGENT,
         "Referer": "https://www.tiktok.com/",
     }
     assert calls[0][1]["timeout"] == covers.DOWNLOAD_TIMEOUT_SECONDS
@@ -235,7 +234,6 @@ def test_ensure_full_cover_keeps_jpeg_bytes_without_reencoding(
     assert path == covers.full_cover_path("42")
     assert path is not None and path.read_bytes() == raw
     assert calls[0][1]["headers"] == {
-        "User-Agent": scraper.USER_AGENT,
         "Referer": "https://www.tiktok.com/",
     }
     assert calls[0][1]["timeout"] == covers.FULL_DOWNLOAD_TIMEOUT_SECONDS

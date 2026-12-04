@@ -153,6 +153,18 @@ def test_delete_video_removes_row_tasks_files_and_work_dir(
     assert not work_dir.exists()
 
 
+def test_delete_video_does_not_delete_file_outside_managed_video_directory(
+    engine, tmp_path: Path
+) -> None:
+    private_file = tmp_path.parent / f"outside-{tmp_path.name}.mp4"
+    private_file.write_bytes(b"preserve")
+    _add_video(engine, file_path=str(private_file))
+
+    assert _client(engine).delete("/api/videos/1").status_code == 204
+    assert private_file.read_bytes() == b"preserve"
+    private_file.unlink()
+
+
 def test_delete_video_nulls_show_video_id_and_keeps_report_assets(
     engine, session_factory
 ) -> None:

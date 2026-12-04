@@ -223,11 +223,9 @@ def _request_once(
         timeout=httpx.Timeout(timeout, connect=10.0),
     )
     if response.status_code == 429 or response.status_code >= 500:
-        snippet = response.text[:200]
-        raise AsrRequestError(f"ASR 服务暂时不可用（HTTP {response.status_code}）：{snippet}")
+        raise AsrRequestError(f"ASR 服务暂时不可用（HTTP {response.status_code}）")
     if response.status_code >= 400:
-        snippet = response.text[:200]
-        raise AsrRequestError(f"ASR 请求被拒绝（HTTP {response.status_code}）：{snippet}")
+        raise AsrRequestError(f"ASR 请求被拒绝（HTTP {response.status_code}）")
     try:
         data = response.json()
     except ValueError as exc:
@@ -275,9 +273,16 @@ def transcribe(
                 last_error = exc
             if attempt + 1 < attempts:
                 delay = RETRY_BACKOFF * (2**attempt)
-                logger.warning("ASR 第 %s 次请求失败，%.1fs 后重试：%s", attempt + 1, delay, last_error)
+                logger.warning("ASR 第 %s 次请求失败，%.1fs 后重试。", attempt + 1, delay)
                 time.sleep(delay)
-        raise AsrRequestError(f"ASR 请求失败（已重试 {attempts - 1} 次）：{last_error}")
+        detail = (
+            str(last_error)
+            if isinstance(last_error, AsrRequestError)
+            else type(last_error).__name__
+        )
+        raise AsrRequestError(
+            f"ASR 请求失败（已重试 {attempts - 1} 次）：{detail}"
+        ) from last_error
     finally:
         if own_client:
             http_client.close()

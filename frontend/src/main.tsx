@@ -5,13 +5,19 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import { initializeBackend } from "./lib/backendConnection";
 import { Button } from "./components/ui/button";
+import { Spinner } from "./components/States";
 import { TooltipProvider } from "./components/ui/tooltip";
+import { ApiError } from "./api/client";
 import "./index.css";
 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: 3,
+      retry: (failureCount, error) => {
+        if (failureCount >= 2) return false;
+        if (!(error instanceof ApiError)) return true;
+        return error.status === 429 || error.status >= 500 || error.status === 0;
+      },
       retryDelay: (attempt) => Math.min(1500 * 2 ** attempt, 8000),
     },
   },
@@ -44,6 +50,12 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { failed: bool
 }
 
 const root = createRoot(document.getElementById("root")!);
+root.render(
+  <main className="flex h-screen items-center justify-center gap-2 text-sm text-(--color-muted)" role="status">
+    <Spinner />
+    正在启动本地服务
+  </main>,
+);
 initializeBackend().then(() => root.render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>

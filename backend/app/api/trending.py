@@ -1,15 +1,11 @@
-"""TikTok 短剧热播榜接口。
-
-抓取依赖本机浏览器登录态，失败属于上游不可用而非请求错误，统一映射为 502，
-前端按“去 Chrome 登录 TikTok”引导用户。
-"""
+"""TikTok 短剧热播榜及本机会话配置接口。"""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
@@ -23,7 +19,13 @@ from app.trending.covers import (
     ensure_full_cover,
     full_cover_path,
 )
-from app.trending.cookies import TrendingAuthError
+from app.trending.cookies import (
+    MAX_SESSION_BYTES,
+    TrendingAuthError,
+    has_session,
+    import_session,
+    remove_session,
+)
 from app.trending.download import create_download_job, get_download_job
 from app.trending.scraper import TrendingFetchError, fetch_episodes, fetch_ranking
 
@@ -57,8 +59,35 @@ class DownloadRequest(BaseModel):
 def _call_upstream(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     try:
         return func(*args, **kwargs)
-    except (TrendingAuthError, TrendingFetchError) as exc:
+    except TrendingAuthError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except TrendingFetchError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.get("/session")
+def get_session_status() -> dict[str, bool]:
+    return {"configured": has_session()}
+
+
+@router.post("/session", status_code=204)
+def upload_session(file: UploadFile = File(...)) -> Response:
+    try:
+        import_session(file.file.read(MAX_SESSION_BYTES + 1))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail="无法保存会话，请检查数据目录权限") from exc
+    return Response(status_code=204)
+
+
+@router.delete("/session", status_code=204)
+def delete_session() -> Response:
+    try:
+        remove_session()
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail="无法移除会话，请检查数据目录权限") from exc
+    return Response(status_code=204)
 
 
 @router.get("/shortdrama")

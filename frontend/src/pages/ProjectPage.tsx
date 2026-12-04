@@ -261,6 +261,10 @@ export default function ProjectPage() {
               </Button>
             </div>
 
+            {createProjectTask.isError && (
+              <ErrorNotice message={errorMessage(createProjectTask.error)} />
+            )}
+
             {addVideo.isError && (
               <ErrorNotice message={errorMessage(addVideo.error)} />
             )}

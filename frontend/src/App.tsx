@@ -166,6 +166,17 @@ export default function App() {
             <Route path="/library" element={<LibraryPage />} />
             <Route path="/library/:showId" element={<LibraryPage />} />
             <Route path="/settings" element={<SettingsPage />} />
+            <Route
+              path="*"
+              element={
+                <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-(--color-muted)">
+                  <p>页面不存在</p>
+                  <Button variant="outline" asChild>
+                    <NavLink to="/">返回工作台</NavLink>
+                  </Button>
+                </div>
+              }
+            />
           </Routes>
         </Suspense>
       </main>

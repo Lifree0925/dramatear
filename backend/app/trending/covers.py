@@ -60,13 +60,6 @@ def full_cover_path(drama_id: str) -> Path:
     return full_cover_dir() / f"{drama_id}.jpg"
 
 
-def _browser_headers() -> dict[str, str]:
-    # 延迟导入：scraper 顶层导入本模块，直接互导会形成循环依赖
-    from app.trending.scraper import USER_AGENT
-
-    return {"User-Agent": USER_AGENT, "Referer": TIKTOK_REFERER}
-
-
 def _make_thumbnail(raw: bytes) -> Image.Image:
     image = Image.open(io.BytesIO(raw)).convert("RGB")
     width, height = image.size
@@ -108,7 +101,7 @@ def ensure_cover(
     try:
         response = httpx.get(
             url,
-            headers=_browser_headers(),
+            headers={"Referer": TIKTOK_REFERER},
             timeout=DOWNLOAD_TIMEOUT_SECONDS,
             follow_redirects=True,
         )
@@ -148,7 +141,7 @@ def ensure_full_cover(
     try:
         response = httpx.get(
             url,
-            headers=_browser_headers(),
+            headers={"Referer": TIKTOK_REFERER},
             timeout=FULL_DOWNLOAD_TIMEOUT_SECONDS,
             follow_redirects=True,
         )

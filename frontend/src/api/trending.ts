@@ -1,7 +1,7 @@
 /** 热播榜 API：TikTok 短剧美国榜、选集与下载任务进度。 */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getJson, postJson } from "./client";
+import { ApiError, deleteJson, getJson, postForm, postJson } from "./client";
 
 const TRENDING_STALE_TIME = 5 * 60_000;
 const JOB_POLL_MS = 1000;
@@ -26,6 +26,10 @@ export interface TrendingListPayload {
   updated_label: string | null;
   from_cache: boolean;
   items: TrendingDrama[];
+}
+
+export interface TrendingSessionPayload {
+  configured: boolean;
 }
 
 export interface TrendingEpisode {
@@ -73,6 +77,7 @@ export interface DownloadJob {
 
 export const trendingKeys = {
   shortdrama: ["trending", "shortdrama"] as const,
+  session: ["trending", "session"] as const,
   episodes: (dramaId: string, firstItemId: string, authorUniqueId: string) =>
     [
       "trending",
@@ -84,6 +89,41 @@ export const trendingKeys = {
     ] as const,
   downloadJob: (jobId: string) => ["trending", "download", jobId] as const,
 };
+
+export function useTrendingSession() {
+  return useQuery({
+    queryKey: trendingKeys.session,
+    queryFn: () => getJson<TrendingSessionPayload>("/trending/session"),
+    retry: (failureCount, error) =>
+      !(error instanceof ApiError && error.status < 500) && failureCount < 2,
+  });
+}
+
+export function useImportTrendingSession() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (file: File) => {
+      const form = new FormData();
+      form.append("file", file);
+      return postForm<void>("/trending/session", form);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: trendingKeys.session });
+      void queryClient.invalidateQueries({ queryKey: trendingKeys.shortdrama });
+    },
+  });
+}
+
+export function useRemoveTrendingSession() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => deleteJson("/trending/session"),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: trendingKeys.session });
+      void queryClient.invalidateQueries({ queryKey: trendingKeys.shortdrama });
+    },
+  });
+}
 
 export function useTrendingDramas() {
   return useQuery({

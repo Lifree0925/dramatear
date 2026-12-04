@@ -1,21 +1,16 @@
-"""TikTok 热播榜后端测试：cookie 解密、Netscape 格式、API 契约与任务状态。
+"""TikTok 热播榜后端测试：主动导入的会话、Netscape 格式、API 契约与任务状态。
 
 全部离线：浏览器、yt-dlp、import_video 都在测试里替换掉，避免测试依赖登录态。
 """
 
 from __future__ import annotations
 
-import hashlib
-import sqlite3
-import stat
 import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from cryptography.hazmat.primitives import padding
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from playwright.sync_api import Error as PlaywrightError
@@ -38,39 +33,9 @@ from app.trending import scraper
 from app.trending.cookies import (
     AUTH_ERROR_MESSAGE,
     TrendingAuthError,
-    decrypt_cookie_value,
-    read_tiktok_cookies,
     sync_cookiefile,
-    write_netscape_cookies,
 )
 from app.trending.scraper import TrendingFetchError
-
-_KEY = hashlib.pbkdf2_hmac("sha1", b"peanuts", b"saltysalt", 1, 16)
-_IV = b" " * 16
-
-
-def _encrypt(value: str, host_key: str, *, digest: bool = True) -> bytes:
-    raw = (hashlib.sha256(host_key.encode()).digest() if digest else b"") + value.encode()
-    padder = padding.PKCS7(128).padder()
-    padded = padder.update(raw) + padder.finalize()
-    encryptor = Cipher(algorithms.AES(_KEY), modes.CBC(_IV)).encryptor()
-    return b"v10" + encryptor.update(padded) + encryptor.finalize()
-
-
-def _make_cookie_db(path: Path, rows: list[tuple]) -> Path:
-    connection = sqlite3.connect(path)
-    connection.execute(
-        "CREATE TABLE cookies ("
-        "host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, path TEXT,"
-        " is_secure INTEGER, is_httponly INTEGER, expires_utc INTEGER, samesite INTEGER)"
-    )
-    connection.executemany(
-        "INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows
-    )
-    connection.commit()
-    connection.close()
-    return path
-
 
 @pytest.fixture(autouse=True)
 def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -80,120 +45,37 @@ def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return data_dir
 
 
-def test_decrypt_v10_strips_host_digest() -> None:
-    encrypted = _encrypt("session-value-123", ".tiktok.com")
-    assert decrypt_cookie_value(encrypted, ".tiktok.com") == "session-value-123"
-
-
-def test_decrypt_digest_only_value_is_empty() -> None:
-    assert decrypt_cookie_value(_encrypt("", ".tiktok.com"), ".tiktok.com") == ""
-
-
-def test_decrypt_handles_short_plain_and_unencrypted_values() -> None:
-    assert decrypt_cookie_value(b"v10" + _encrypt("x", ".tiktok.com")[3:], ".tiktok.com") == "x"
-    assert decrypt_cookie_value(b"plain-cookie", ".tiktok.com") == "plain-cookie"
-
-
-def test_read_tiktok_cookies_filters_and_maps_fields(tmp_path: Path) -> None:
-    db = _make_cookie_db(
-        tmp_path / "Cookies",
-        [
-            (
-                ".tiktok.com",
-                "sessionid",
-                "",
-                _encrypt("abc123", ".tiktok.com"),
-                "/",
-                1,
-                1,
-                (1700000000 + 11644473600) * 1_000_000,
-                1,
-            ),
-            (".google.com", "NID", "", _encrypt("google", ".google.com"), "/", 1, 0, 0, -1),
-        ],
+def test_session_upload_filters_and_never_returns_credentials(client: TestClient) -> None:
+    url = "/api/trending/session"
+    assert client.get(url).json() == {"configured": False}
+    raw = (
+        "# Netscape HTTP Cookie File\n"
+        "#HttpOnly_.tiktok.com\tTRUE\t/\tTRUE\t0\tsessionid\tsynthetic-value\n"
+        ".not-tiktok.com\tTRUE\t/\tTRUE\t0\tother\tforeign-value\n"
+        ".tiktok.com\tTRUE\t/\tTRUE\t1\texpired\tstale-value\n"
     )
-    cookies = read_tiktok_cookies(db)
-    assert len(cookies) == 1
-    cookie = cookies[0]
-    assert cookie["domain"] == ".tiktok.com"
-    assert cookie["name"] == "sessionid"
-    assert cookie["value"] == "abc123"
-    assert cookie["secure"] is True
-    assert cookie["http_only"] is True
-    assert cookie["expires"] == 1700000000
-    assert cookie["same_site"] == "Lax"
+    uploaded = client.post(url, files={"file": ("session.txt", raw, "text/plain")})
+    assert uploaded.status_code == 204
+    assert uploaded.content == b""
+    assert client.get(url).json() == {"configured": True}
+    saved = sync_cookiefile().read_text(encoding="utf-8")
+    assert "foreign-value" not in saved and "stale-value" not in saved
+    assert cookies_mod.get_playwright_cookies() == [{
+        "domain": ".tiktok.com", "path": "/", "secure": True, "httpOnly": True,
+        "expires": -1, "name": "sessionid", "value": "synthetic-value",
+    }]
 
+    for bad in [".other.com\tTRUE\t/\tTRUE\t0\tx\tsecret", "x" * (256 * 1024 + 1)]:
+        response = client.post(url, files={"file": ("session.txt", bad, "text/plain")})
+        assert response.status_code == 400
+        assert "secret" not in response.text
+        assert sync_cookiefile().read_text(encoding="utf-8") == saved
 
-def test_write_netscape_cookies_format_and_mode(tmp_path: Path) -> None:
-    dest = tmp_path / "cookies.txt"
-    write_netscape_cookies(
-        [
-            {
-                "domain": ".tiktok.com",
-                "name": "sessionid",
-                "value": "abc123",
-                "path": "/",
-                "secure": True,
-                "http_only": True,
-                "expires": 1700000000,
-                "same_site": None,
-            },
-            {
-                "domain": "www.tiktok.com",
-                "name": "lang",
-                "value": "en",
-                "path": "/",
-                "secure": False,
-                "http_only": False,
-                "expires": 0,
-                "same_site": None,
-            },
-        ],
-        dest,
-    )
-    lines = dest.read_text(encoding="utf-8").splitlines()
-    assert lines[0] == "# Netscape HTTP Cookie File"
-    assert (
-        "#HttpOnly_.tiktok.com\tTRUE\t/\tTRUE\t1700000000\tsessionid\tabc123" in lines
-    )
-    assert "www.tiktok.com\tFALSE\t/\tFALSE\t0\tlang\ten" in lines
-    assert stat.S_IMODE(dest.stat().st_mode) == 0o600
-
-
-def test_sync_cookiefile_uses_ten_minute_cache(tmp_path: Path) -> None:
-    db = _make_cookie_db(
-        tmp_path / "Cookies",
-        [(".tiktok.com", "sessionid", "", _encrypt("first", ".tiktok.com"), "/", 1, 1, 0, -1)],
-    )
-    first = sync_cookiefile(force=True, db_path=db)
-    first_mtime = first.stat().st_mtime
-
-    changed_db = _make_cookie_db(
-        tmp_path / "Cookies2",
-        [(".tiktok.com", "sessionid", "", _encrypt("second", ".tiktok.com"), "/", 1, 1, 0, -1)],
-    )
-    second = sync_cookiefile(db_path=changed_db)
-    assert second == first
-    assert second.stat().st_mtime == first_mtime
-
-    sync_cookiefile(force=True, db_path=changed_db)
-    assert "second" in first.read_text(encoding="utf-8")
-
-
-def test_sync_cookiefile_without_login_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cookies_mod, "chrome_cookie_db_candidates", lambda: [])
-    with pytest.raises(TrendingAuthError) as excinfo:
-        sync_cookiefile(force=True)
-    assert str(excinfo.value) == AUTH_ERROR_MESSAGE
-
-
-def test_sync_cookiefile_without_tiktok_rows_raises(tmp_path: Path) -> None:
-    db = _make_cookie_db(
-        tmp_path / "Cookies",
-        [(".google.com", "NID", "", _encrypt("google", ".google.com"), "/", 1, 0, 0, -1)],
-    )
-    with pytest.raises(TrendingAuthError):
-        sync_cookiefile(force=True, db_path=db)
+    assert client.delete(url).status_code == 204
+    assert client.get(url).json() == {"configured": False}
+    assert not cookies_mod.cookie_file_path().exists()
+    with pytest.raises(TrendingAuthError, match=AUTH_ERROR_MESSAGE):
+        sync_cookiefile()
 
 
 def test_ranking_cache_ttl_and_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -269,8 +151,6 @@ def test_browser_launch_kwargs_uses_msedge_on_windows(
     kwargs = scraper._browser_launch_kwargs()
     assert kwargs["channel"] == "msedge"
     assert kwargs["headless"] is True
-    assert "--headless=new" in kwargs["args"]
-    assert "--disable-blink-features=AutomationControlled" in kwargs["args"]
 
 
 def test_browser_launch_kwargs_defaults_to_chromium_elsewhere(
@@ -290,7 +170,6 @@ def test_launch_browser_falls_back_to_bundled_chromium_on_windows(
     assert scraper._launch_browser(_fake_playwright(chromium)) == "browser"
     assert chromium.calls[0]["channel"] == "msedge"
     assert "channel" not in chromium.calls[1]
-    assert chromium.calls[1]["args"] == chromium.calls[0]["args"]
 
 
 def test_launch_browser_windows_without_any_browser_raises_edge_hint(
@@ -360,7 +239,7 @@ def test_ranking_api_contract(
     assert calls == {"refresh": True}
 
 
-def test_ranking_api_auth_error_is_502(
+def test_ranking_api_auth_error_is_409(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fake_fetch_ranking(*, refresh: bool = False) -> dict:
@@ -368,7 +247,7 @@ def test_ranking_api_auth_error_is_502(
 
     monkeypatch.setattr(trending_api, "fetch_ranking", fake_fetch_ranking)
     response = client.get("/api/trending/shortdrama")
-    assert response.status_code == 502
+    assert response.status_code == 409
     assert response.json()["detail"] == AUTH_ERROR_MESSAGE
 
 

@@ -244,6 +244,13 @@ def _remove_video_file(raw_path: str | None) -> None:
         if candidate.is_file():
             path = candidate
     try:
+        resolved_path = path.resolve()
+        if not resolved_path.is_relative_to((settings.data_dir / "videos").resolve()):
+            return
+        path = resolved_path
+    except OSError:
+        return
+    try:
         path.unlink(missing_ok=True)
     except OSError as exc:
         logger.warning("视频文件删除失败（%s）：%s", path, exc)
@@ -251,7 +258,9 @@ def _remove_video_file(raw_path: str | None) -> None:
 
 def _remove_work_dir(video_id: int) -> None:
     """删除预处理产物目录；目录不存在不算错误。"""
-    path = settings.data_dir / "work" / str(video_id)
+    path = (settings.data_dir / "work" / str(video_id)).resolve()
+    if not path.is_relative_to((settings.data_dir / "work").resolve()):
+        return
     try:
         shutil.rmtree(path)
     except FileNotFoundError:

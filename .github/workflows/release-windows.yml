@@ -46,7 +46,10 @@ jobs:
           $exe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
           if (-not $exe) { throw "ffmpeg.exe not found in archive" }
           Copy-Item $exe.FullName (Join-Path $ffmpegDir "ffmpeg.exe") -Force
+          Get-ChildItem -Path $exe.DirectoryName -Filter "*.dll" -File |
+            Copy-Item -Destination $ffmpegDir -Force
           Write-Host "ffmpeg: $((Get-Item (Join-Path $ffmpegDir 'ffmpeg.exe')).Length) bytes"
+          Write-Host "ffmpeg runtime DLLs: $((Get-ChildItem -Path $ffmpegDir -Filter '*.dll' -File | Measure-Object).Count)"
 
       - name: Install frontend deps
         working-directory: frontend
