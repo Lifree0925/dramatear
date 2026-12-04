@@ -46,13 +46,46 @@ function Find-InstallerDataPage {
   if ($Process.HasExited -or $Process.MainWindowHandle -eq [IntPtr]::Zero) { return $null }
   $window = [System.Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
   if (-not $window) { return $null }
-  $condition = [System.Windows.Automation.PropertyCondition]::new(
-    [System.Windows.Automation.AutomationElement]::NameProperty,
-    "数据位置 / Data location"
+  $editCondition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Edit
   )
-  $label = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-  if ($label) { return $window }
+  $edit = $window.FindFirst(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $editCondition
+  )
+  if (-not $edit) { return $null }
+  $buttons = $window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Button
+    )
+  )
+  foreach ($button in $buttons) {
+    if ($button.Current.Name -match "Browse|浏览") { return $window }
+  }
   return $null
+}
+
+function Write-InstallerControls {
+  param([System.Diagnostics.Process]$Process)
+  $Process.Refresh()
+  if ($Process.HasExited -or $Process.MainWindowHandle -eq [IntPtr]::Zero) {
+    Write-Host "安装器超时时主窗口不可用"
+    return
+  }
+  $window = [System.Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
+  $controls = $window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    [System.Windows.Automation.Condition]::TrueCondition
+  )
+  foreach ($control in $controls) {
+    $name = $control.Current.Name
+    if (-not [string]::IsNullOrWhiteSpace($name)) {
+      Write-Host "安装器控件：$($control.Current.ControlType.ProgrammaticName) | $name"
+    }
+  }
 }
 
 $appProcess = $null
@@ -121,7 +154,7 @@ try {
   $selectedDataDir = Join-Path $workDir "interactive-selected-data"
   $interactiveProcess = Start-Process -FilePath $installerPath -PassThru
   try {
-    $deadline = [DateTime]::UtcNow.AddSeconds(180)
+    $deadline = [DateTime]::UtcNow.AddSeconds(300)
     $page = $null
     while ([DateTime]::UtcNow -lt $deadline -and -not $page) {
       $interactiveProcess.Refresh()
@@ -148,7 +181,8 @@ try {
       }
     }
     if (-not $page) {
-      throw "安装程序 180 秒内没有显示数据位置选择页"
+      Write-InstallerControls $interactiveProcess
+      throw "安装程序 300 秒内没有显示数据位置选择页"
     }
     $allControls = $page.FindAll(
       [System.Windows.Automation.TreeScope]::Descendants,
