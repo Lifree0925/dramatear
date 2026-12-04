@@ -1,15 +1,14 @@
-/** 同源 API 客户端：Vite proxy 把 /api 转发到本机后端，前端不感知端口与跨域。 */
-
-const API_BASE = "/api";
-const AUTH_TOKEN: string | undefined = import.meta.env.VITE_AUTH_TOKEN;
+import { backendConnection } from "../lib/backendConnection";
 
 export class ApiError extends Error {
   readonly status: number;
+  readonly detail?: unknown;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, detail?: unknown) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -41,11 +40,11 @@ function extractMessage(body: unknown, status: number): string {
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  if (AUTH_TOKEN) headers.set("x-auth-token", AUTH_TOKEN);
+  if (backendConnection.token) headers.set("x-auth-token", backendConnection.token);
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...init, headers });
+    response = await fetch(`${backendConnection.origin}/api${path}`, { ...init, headers });
   } catch {
     // fetch 仅在网络层失败时 reject；后端未启动时给出可操作的中文提示
     throw new ApiError("无法连接本地服务，请确认后端已启动", 0);
@@ -58,7 +57,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       // 非 JSON 错误体按状态码兜底
     }
-    throw new ApiError(extractMessage(body, response.status), response.status);
+    const detail = body && typeof body === "object" && "detail" in body ? body.detail : undefined;
+    throw new ApiError(extractMessage(body, response.status), response.status, detail);
   }
 
   if (response.status === 204) return undefined as T;
@@ -77,6 +77,10 @@ export function postJson<T>(path: string, body?: unknown): Promise<T> {
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+}
+
+export function putJson<T>(path: string, body: unknown): Promise<T> {
+  return request<T>(path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
 export function patchJson<T>(path: string, body?: unknown): Promise<T> {

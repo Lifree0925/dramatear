@@ -1,0 +1,853 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>冰球队长的赌约 · 19 卡终审工作单</title>
+<style>
+:root { color-scheme: light; --ink:#152238; --muted:#475569; --accent:#174da1; --line:#d9e2ef; --paper:#fff; font: 16px/1.6 Inter, system-ui, sans-serif; }
+* { box-sizing:border-box; }
+body { margin:0; color:var(--ink); background:#f3f6fa; }
+main { width:min(1220px, 94%); margin:2rem auto 4rem; }
+header, section { background:var(--paper); border:1px solid var(--line); border-radius:1rem; padding:clamp(.85rem, 3vw, 1.75rem); margin-bottom:1rem; }
+h1,h2,h3,h4 { line-height:1.3; margin:.2rem 0 .8rem; }
+p { margin:.4rem 0 .8rem; }
+a { color:var(--accent); text-underline-offset:.16em; }
+nav { display:flex; flex-wrap:wrap; gap:.4rem 1rem; margin:1rem 0; }
+small,.muted,figcaption { color:var(--muted); }
+article { border-block-start:1px solid var(--line); margin-top:1.3rem; padding-top:1.25rem; scroll-margin:1rem; }
+fieldset { border:1px solid var(--line); border-radius:.45rem; margin:.8rem 0; padding:.75rem; }
+legend { font-weight:600; }
+label { display:block; margin:.35rem 0; }
+select,input,textarea,button { font:inherit; color:inherit; }
+select,input,textarea { border:1px solid #9aa9bb; border-radius:.3rem; padding:.2rem .4rem; background:white; }
+textarea { display:block; width:100%; min-height:3.2rem; }
+button { cursor:pointer; }
+.gallery { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 125px),1fr)); gap:.65rem; margin:.65rem 0 1rem; }
+.anchors { grid-template-columns:repeat(auto-fit,minmax(min(100%, 230px),1fr)); }
+figure { margin:0; }
+figure img { display:block; width:100%; object-fit:contain; background:#102035; height:clamp(120px,22vw,250px); border-radius:.4rem; }
+figcaption { font-size:.85rem; overflow-wrap:anywhere; }
+dl { display:grid; grid-template-columns:minmax(4.5rem, 8rem) 1fr; margin:1rem 0; }
+dt,dd { margin:0; padding:.3rem .5rem; border-bottom:1px solid var(--line); }
+dt { font-weight:650; }
+details { margin:.75rem 0; }
+summary { cursor:pointer; color:var(--accent); }
+video { width:min(100%, 530px); max-height:60vh; display:block; margin:.6rem 0; background:#102035; }
+dialog { max-width:96vw; border:0; border-radius:.6rem; padding:.6rem; color:var(--ink); }
+dialog img { display:block; max-width:90vw; max-height:82vh; }
+dialog::backdrop { background:#071323cc; }
+.tag { display:inline-block; border:1px solid var(--line); border-radius:.4rem; padding:0 .4rem; font-size:.83rem; }
+.flag { background:#fff3d8; }
+@media print { body { background:white; } main { width:100%; margin:0; } article { break-before:page; } }
+</style>
+</head>
+<body>
+<main id="top">
+<header>
+<p class="muted">DramaTear · S8 · 历史任务样本</p>
+<h1>《冰球队长的赌约》19 卡终审工作单</h1>
+<p><a href="http://localhost:5173/tasks/7" target="_blank" rel="noopener">任务 #7</a> · <a href="http://localhost:5173/reports/1" target="_blank" rel="noopener">报告 #1</a></p>
+<p>报告 #1 的 EP1–EP4 依次对应视频 4、2、5、1。在任务 #7 中依次选第 3、2、4、1 集。</p>
+<details><summary>集序变更记录（WSL，北京时间）</summary>
+<p>12 月 2 日 21:38，任务 #7 详情仍按 4、2、5、1 排列。12 月 3 日 10:36:38 的 SQLite 读取记录与此一致，10:36:48 的场景编号补正也沿用此序。当前 SQLite 主文件在 11:00:59 最后写入，单读主文件已是 1、2、4、5。能将改序定位到这段时间，具体写入操作与操作者仍未知。报告 #1 的四份 L2 数据与相应视频的集卡逐张一致。</p></details>
+<p>历史记录的原卡 review 标记为 6/19，引用可回溯为 930/930。机器预复核给出的帧事实错误为 3/133。人工终审从空白裁决开始。</p>
+<p>帧事实按每卡七个字段分别判定，同一字段多处错误只计一次；角色一致性按卡去重。两项门槛均为 ≤5%。133 个字段最多允许 6 个错误；角色键一旦确认错 1 张，即为 1/19（5.26%）。</p>
+<p>人工帧事实错误 <output id="fact-count">0 / 133</output> · 已复核字段 <output id="fact-reviewed">0 / 133</output></p>
+<p>人工角色一致性错误 <output id="identity-count">0 / 19</output> · 已复核角色卡 <output id="identity-reviewed">0 / 19</output></p>
+<p>人工已裁决场景 <output id="card-count">0 / 19</output> · 人工已裁决条目 <output id="item-count">0 / 13</output> · <span id="save-status" role="status">裁决栏保存在当前浏览器。</span></p>
+<nav aria-label="工作单导航"><a href="#issues">13 项待判</a><a href="#EP1">EP1 · 3 卡</a><a href="#EP2">EP2 · 8 卡</a><a href="#EP3">EP3 · 4 卡</a><a href="#EP4">EP4 · 4 卡</a></nav>
+<label>复核人 <input id="reviewer" autocomplete="off"></label>
+<label>复核日期 <input type="date" id="review-date"></label>
+</header>
+<section id="issues">
+<h2>13 项待判</h2>
+<p class="muted">复核提示来自机器初审。人工在议题栏填写结论和依据，并在对应场景的帧事实字段和角色一致性栏登记错误。</p>
+
+<fieldset id="issue-1"><legend>1. 手机归属</legend><p>对照前两帧与 EP2-S2 开头，核对持手机者是 B、C，还是无法判定。</p><p><a href="#EP2-S1">EP2-S1</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 建议更正</strong>　0.304 秒蓝夹克的 B 双手握手机，手机与条纹袖口相接。黑连帽衫的 C 站在 B 左侧。0.913 秒和下一场正面镜头也可对照。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s1_0.304.jpg">EP2-S1 0.304 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s1_0.913.jpg">EP2-S1 0.913 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s2_4.021.jpg">EP2-S2 4.021 秒原图</a> · <a href="#EP2-anchors">EP2 角色锚点</a></p>
+<label>人工裁决 <select id="issue-1-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-1-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+<fieldset id="issue-2"><legend>2. 画面边缘人物</legend><p>分别核对首帧右缘及末帧左缘人物，以及末帧角色 A 是否可确认。</p><p><a href="#EP2-S2">EP2-S2</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 建议更正</strong>　4.021 秒左后方和右前景各有一名额外男生，右侧人物身旁可见冰球杆。11.854 秒柜前持书者的眼镜、卷发与棕色毛衣支持认作 A。该帧左前景持手机者脸部虚焦，身份待核。建议在人物栏补「未知角色」并标记 review。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s2_4.021.jpg">EP2-S2 4.021 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s2_9.896.jpg">EP2-S2 9.896 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s2_11.854.jpg">EP2-S2 11.854 秒原图</a> · <a href="#EP2-anchors">EP2 角色锚点</a></p>
+<label>人工裁决 <select id="issue-2-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-2-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+<fieldset id="issue-3"><legend>3. 角色 B 是否漏列</legend><p>逐帧检查边缘与背景，结合前后片段确定 B 是否入画。</p><p><a href="#EP2-S7">EP2-S7</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 倾向 B，待人工确认</strong>　45.187 秒左前景可辨深色卷发和蓝夹克双白条领口。46.646 至 51.021 秒 A 对面的虚焦人物露出相似发型、部分鼻部轮廓及蓝色肩部，前一场 43.795 秒的 B 正与 A 相对，C 在后方。该组支持同一人，场景内缺少可清楚比对的正脸。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s6_43.795.jpg">EP2-S6 43.795 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s7_45.187.jpg">EP2-S7 45.187 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s7_46.646.jpg">EP2-S7 46.646 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s7_51.021.jpg">EP2-S7 51.021 秒原图</a> · <a href="#EP2-anchors">EP2 角色锚点</a></p>
+<label>人工裁决 <select id="issue-3-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-3-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+<fieldset id="issue-4"><legend>4. 未知人物数量</legend><p>分别定位金发女生和其他可辨认入画者，核对人数及是否需要分列。</p><p><a href="#EP2-S1">EP2-S1</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 建议通过</strong>　0.304 秒除金发女生外，还能看到 B 右边持杆的男生和 C 身后的男生。1.521 秒金发女生近距离面对 B。人物栏可用单个「未知角色」汇总未识别者，原卡已标记 review。逐帧描述可交代可区分者的站位。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s1_0.304.jpg">EP2-S1 0.304 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s1_1.521.jpg">EP2-S1 1.521 秒原图</a></p>
+<label>人工裁决 <select id="issue-4-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-4-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+<fieldset id="issue-5"><legend>5. 储物柜方位</legend><p>核对画面能否支持储物柜位于走廊两侧。</p><p><a href="#EP2-S1">EP2-S1</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 建议更正</strong>　0.304 和 2.738 秒都能看到画面右侧的蓝色储物柜，左侧为窗户。建议写「学校走廊，蓝色储物柜旁」。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s1_0.304.jpg">EP2-S1 0.304 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s1_2.738.jpg">EP2-S1 2.738 秒原图</a></p>
+<label>人工裁决 <select id="issue-5-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-5-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+<fieldset id="issue-6"><legend>6. 背景角色 A</legend><p>比对背景人物的发型、背包、书本及相邻片段，核对是否为 A。</p><p><a href="#EP2-S4">EP2-S4</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 倾向 A，待人工确认</strong>　23.317 秒背景人物的棕色卷发、针织上衣、黑背包、浅色书本与 EP2-S2 11.854 秒柜前的 A 对应，站位也相近。24.367 秒背景进一步虚化，面部细节仍不足。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s4_23.317.jpg">EP2-S4 23.317 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s4_24.367.jpg">EP2-S4 24.367 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s2_11.854.jpg">EP2-S2 11.854 秒原图</a> · <a href="#EP2-anchors">EP2 角色锚点</a></p>
+<label>人工裁决 <select id="issue-6-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-6-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+<fieldset id="issue-7"><legend>7. 左缘角色 A</legend><p>比对左缘发丝与针织衣物，结合相邻片段，核对是否为 A。</p><p><a href="#EP3-S1">EP3-S1</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 倾向 A，待人工确认</strong>　0.333 和 3.000 秒左缘出现卷发、浅色针织衣角和少量深色镜框边。3.720 秒切到戴眼镜的 A。切镜顺序支持关联，边缘缺少能独立确认身份的面部特征。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s1_0.333.jpg">EP3-S1 0.333 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s1_3.jpg">EP3-S1 3.000 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s2_3.72.jpg">EP3-S2 3.720 秒原图</a> · <a href="#EP3-anchors">EP3 角色锚点</a></p>
+<label>人工裁决 <select id="issue-7-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-7-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+<fieldset id="issue-8"><legend>8. 地点空缺</legend><p>查看场景内可见环境及连续镜头，填写可证实的地点精度。</p><p><a href="#EP3-S1">EP3-S1</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 可补充地点</strong>　0.333 至 3.000 秒为人脸近景，背景虚化。相邻两场呈现相近的室内光线，可写「室内，具体地点不明」。地点字段允许为空，具体房间证据不足。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s1_0.333.jpg">EP3-S1 0.333 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s2_3.72.jpg">EP3-S2 3.720 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s3_7.48.jpg">EP3-S3 7.480 秒原图</a></p>
+<label>人工裁决 <select id="issue-8-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-8-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+<fieldset id="issue-9"><legend>9. 左缘角色 A</legend><p>核对边缘人物与贴在 B 胸前的手，分别记录可支持的归属。</p><p><a href="#EP3-S3">EP3-S3</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 倾向 A，待人工确认</strong>　7.480 和 9.720 秒左缘的发丝、深色镜框边与浅色针织衣角和 EP3-S1 一致。中间切到 A 的正脸。8.600 秒 B 胸前有手从画面右下进入，手与手臂的连接处超出画面，可保留「一只手贴在 B 胸前」。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s3_7.48.jpg">EP3-S3 7.480 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s3_8.6.jpg">EP3-S3 8.600 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s3_9.72.jpg">EP3-S3 9.720 秒原图</a> · <a href="#EP3-anchors">EP3 角色锚点</a></p>
+<label>人工裁决 <select id="issue-9-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-9-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+<fieldset id="issue-10"><legend>10. 右前景角色 B</legend><p>用前后场景的人物站位和服装，核对右前景是否为 B。</p><p><a href="#EP4-S2">EP4-S2</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 倾向 B，待人工确认</strong>　3.950 和 5.850 秒右前景可见深发、后颈和黑色上衣。EP4-S1 2.700 秒和 EP4-S3 6.500 秒可见同一厨房内 A 与 B 以相近站位相对。连续镜头支持关联，前景面部仍被遮挡。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s1_2.7.jpg">EP4-S1 2.700 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s2_3.95.jpg">EP4-S2 3.950 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s2_5.85.jpg">EP4-S2 5.850 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s3_6.5.jpg">EP4-S3 6.500 秒原图</a> · <a href="#EP4-anchors">EP4 角色锚点</a></p>
+<label>人工裁决 <select id="issue-10-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-10-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+<fieldset id="issue-11"><legend>11. 景别口径</legend><p>按角色 A 的画幅核对近景，另核对右前景是否构成过肩构图。</p><p><a href="#EP4-S2">EP4-S2</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 建议通过，可改用「过肩」</strong>　3.317 至 5.850 秒始终以 A 的面部为近景主体，右侧人物的虚焦肩背框住画面，构成过肩拍摄。现行字段只允许选一个值，两个标签分别描述景别和构图。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s2_3.317.jpg">EP4-S2 3.317 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s2_3.95.jpg">EP4-S2 3.950 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s2_5.85.jpg">EP4-S2 5.850 秒原图</a></p>
+<label>人工裁决 <select id="issue-11-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-11-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+<fieldset id="issue-12"><legend>12. 双手扶腰</legend><p>聚焦首帧及片段开头，核对双方手部、接触位置及可见性。</p><p><a href="#EP4-S3">EP4-S3</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 建议更正</strong>　6.500 秒可清楚看到 A 的一只手贴在 B 腰腹侧，另一只手的位置被两人身体遮挡。7.167 秒仍只能辨认近侧的手。建议写「A 一只手贴在 B 腰侧」。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s3_6.5.jpg">EP4-S3 6.500 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s3_7.167.jpg">EP4-S3 7.167 秒原图</a></p>
+<label>人工裁决 <select id="issue-12-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-12-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+<fieldset id="issue-13"><legend>13. 角色 B 瞳色</legend><p>并排比较 EP3 与 EP4 的本集锚点和视频，记录瞳色能否确认。</p><p><a href="#EP3-S1">EP3-S1</a> · <a href="#EP4-S1">EP4-S1</a> · <a href="#EP3-anchors">EP3 锚点</a> · <a href="#EP4-anchors">EP4 锚点</a></p>
+<p class="issue-suggestion"><strong>复核建议 · 跨集瞳色证据不足</strong>　EP2 24.367 秒和 EP3 1.000 秒的虹膜在画面上显灰蓝。EP1 4.183 秒呈暗色，EP4 10.266 秒侧脸垂视、虹膜难辨。项目 B 锚点沿用发型、脸部结构和体型，跨集瞳色暂无法确认。</p>
+<p class="muted"><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s2_4.183.jpg">EP1 4.183 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s4_24.367.jpg">EP2 24.367 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s1_1.jpg">EP3 锚点 1.000 秒原图</a> · <a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s4_10.266.jpg">EP4 锚点 10.266 秒原图</a> · <a href="#EP3-anchors">EP3 角色锚点</a> · <a href="#EP4-anchors">EP4 角色锚点</a></p>
+<label>人工裁决 <select id="issue-13-status" data-kind="item"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="issue-13-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset>
+</section>
+<section id="EP1"><h2>EP1 · 3 卡</h2>
+<p>任务 #7 第 3 集 · video_id 4 · <a href="../../../.local/share/dramatear/videos/bcd4adafde6a4e779eeb98545e957274.mp4">整段原视频</a> · <a href="../../../.local/share/dramatear/work/4/cards/l1.json">原卡 JSON</a></p>
+<h3 id="EP1-anchors">角色锚点</h3><div class="gallery anchors">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s3_7.467.jpg" aria-label="放大 角色A 锚点 ep1_s3_7.467.jpg"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s3_7.467.jpg" loading="lazy" alt="角色A 锚点 ep1_s3_7.467.jpg"></a><figcaption>角色A · ep1_s3_7.467.jpg · 年轻女性，白皙肤色，深棕色及胸长发呈大波浪自然卷、中分带碎发，眉毛细弯，浅棕色眼睛，椭圆脸型，鼻梁挺直，唇形饱满，面部有淡雀斑，身形纤细高挑；本场景未佩戴眼镜，穿灰色连帽卫衣</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s2_4.183.jpg" aria-label="放大 角色B 锚点 ep1_s2_4.183.jpg"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s2_4.183.jpg" loading="lazy" alt="角色B 锚点 ep1_s2_4.183.jpg"></a><figcaption>角色B · ep1_s2_4.183.jpg · 年轻男性，浅肤色，深棕色蓬松微卷发、发量多且略长、额前有碎发垂落，浓眉深目、眼窝略深，鼻梁高挺，下颌线分明，唇形饱满，身形高大健壮、肩宽；穿黑色冰球服</figcaption></figure>
+<p class="muted">角色C · 本集无锚点</p>
+</div>
+<article id="EP1-S1"><h3>EP1-S1 · 0.000–3.875 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP1-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/bcd4adafde6a4e779eeb98545e957274.mp4#t=0.000,3.875">打开原视频片段</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/bcd4adafde6a4e779eeb98545e957274.mp4#t=0.000,3.875" data-start="0.000" data-end="3.875"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s1_0.388.jpg" aria-label="放大 EP1-S1 第 1 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s1_0.388.jpg" loading="lazy" alt="EP1-S1 第 1 帧"></a><figcaption>第 1 帧 · 0.388 秒 · ep1_s1_0.388.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s1_1.162.jpg" aria-label="放大 EP1-S1 第 2 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s1_1.162.jpg" loading="lazy" alt="EP1-S1 第 2 帧"></a><figcaption>第 2 帧 · 1.162 秒 · ep1_s1_1.162.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s1_1.938.jpg" aria-label="放大 EP1-S1 第 3 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s1_1.938.jpg" loading="lazy" alt="EP1-S1 第 3 帧"></a><figcaption>第 3 帧 · 1.938 秒 · ep1_s1_1.938.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s1_2.712.jpg" aria-label="放大 EP1-S1 第 4 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s1_2.712.jpg" loading="lazy" alt="EP1-S1 第 4 帧"></a><figcaption>第 4 帧 · 2.712 秒 · ep1_s1_2.712.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s1_3.488.jpg" aria-label="放大 EP1-S1 第 5 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s1_3.488.jpg" loading="lazy" alt="EP1-S1 第 5 帧"></a><figcaption>第 5 帧 · 3.488 秒 · ep1_s1_3.488.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色A&quot;, &quot;角色B&quot;]</dd>
+<dt>地点</dt><dd>室内走廊，两侧玻璃隔断，天花板为长条照明灯，墙脚有蓝色饰条</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s1_0.388.jpg)可见长发女生站立在走廊中面向右侧男生，目光注视对方，男生背对镜头位于画面右前景、肩背占据右侧画面；第2帧(ep1_s1_1.162.jpg)可见女生张嘴呈说话状，男生头部微朝向女生；第3帧(ep1_s1_1.938.jpg)可见女生双唇闭合、仍注视男生；第4帧(ep1_s1_2.712.jpg)可见女生嘴微张似在说话，姿态与站位与前帧相近；第5帧(ep1_s1_3.488.jpg)可见女生注视男生、嘴微张，两人保持面对面的站位关系。</dd>
+<dt>情绪</dt><dd>[&quot;凝重&quot;, &quot;担忧&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;灰色连帽卫衣&quot;, &quot;黑色冰球服&quot;, &quot;白色号码字&quot;]</dd>
+<dt>景别</dt><dd>过肩</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP1-S1 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP1-S1-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP1-S1-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP1-S1-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP1-S1-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP1-S1-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP1-S1-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP1-S1-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP1-S1-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP1-S1-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP1-S1-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP1-S2"><h3>EP1-S2 · 3.875–6.958 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP1-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/bcd4adafde6a4e779eeb98545e957274.mp4#t=3.875,6.958">打开原视频片段</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/bcd4adafde6a4e779eeb98545e957274.mp4#t=3.875,6.958" data-start="3.875" data-end="6.958"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s2_4.183.jpg" aria-label="放大 EP1-S2 第 1 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s2_4.183.jpg" loading="lazy" alt="EP1-S2 第 1 帧"></a><figcaption>第 1 帧 · 4.183 秒 · ep1_s2_4.183.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s2_4.8.jpg" aria-label="放大 EP1-S2 第 2 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s2_4.8.jpg" loading="lazy" alt="EP1-S2 第 2 帧"></a><figcaption>第 2 帧 · 4.8 秒 · ep1_s2_4.8.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s2_5.417.jpg" aria-label="放大 EP1-S2 第 3 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s2_5.417.jpg" loading="lazy" alt="EP1-S2 第 3 帧"></a><figcaption>第 3 帧 · 5.417 秒 · ep1_s2_5.417.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s2_6.033.jpg" aria-label="放大 EP1-S2 第 4 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s2_6.033.jpg" loading="lazy" alt="EP1-S2 第 4 帧"></a><figcaption>第 4 帧 · 6.033 秒 · ep1_s2_6.033.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s2_6.65.jpg" aria-label="放大 EP1-S2 第 5 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s2_6.65.jpg" loading="lazy" alt="EP1-S2 第 5 帧"></a><figcaption>第 5 帧 · 6.65 秒 · ep1_s2_6.65.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色B&quot;]</dd>
+<dt>地点</dt><dd>室内冰球场（背景为玻璃挡板）</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s2_4.183.jpg)可见穿黑色冰球服的男子呈坐姿、面向镜头方向，双唇闭合，画面左缘有失焦前景遮挡；第2帧(ep1_s2_4.8.jpg)可见其姿态与视线基本不变，双唇闭合；第3帧(ep1_s2_5.417.jpg)可见其双唇张开，呈说话口型；第4帧(ep1_s2_6.033.jpg)可见其双唇闭合，头部位置回正；第5帧(ep1_s2_6.65.jpg)可见其头部微偏，双唇闭合，仍面向前方。</dd>
+<dt>情绪</dt><dd>[&quot;严肃&quot;, &quot;平静&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;黑色冰球服&quot;, &quot;NHL徽标&quot;, &quot;胸前C字&quot;]</dd>
+<dt>景别</dt><dd>近景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP1-S2 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP1-S2-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP1-S2-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP1-S2-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP1-S2-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP1-S2-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP1-S2-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP1-S2-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP1-S2-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP1-S2-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP1-S2-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP1-S3"><h3>EP1-S3 · 6.958–12.052 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP1-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/bcd4adafde6a4e779eeb98545e957274.mp4#t=6.958,12.052">打开原视频片段</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/bcd4adafde6a4e779eeb98545e957274.mp4#t=6.958,12.052" data-start="6.958" data-end="12.052"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s3_7.467.jpg" aria-label="放大 EP1-S3 第 1 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s3_7.467.jpg" loading="lazy" alt="EP1-S3 第 1 帧"></a><figcaption>第 1 帧 · 7.467 秒 · ep1_s3_7.467.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s3_8.486.jpg" aria-label="放大 EP1-S3 第 2 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s3_8.486.jpg" loading="lazy" alt="EP1-S3 第 2 帧"></a><figcaption>第 2 帧 · 8.486 秒 · ep1_s3_8.486.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s3_9.505.jpg" aria-label="放大 EP1-S3 第 3 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s3_9.505.jpg" loading="lazy" alt="EP1-S3 第 3 帧"></a><figcaption>第 3 帧 · 9.505 秒 · ep1_s3_9.505.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s3_10.524.jpg" aria-label="放大 EP1-S3 第 4 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s3_10.524.jpg" loading="lazy" alt="EP1-S3 第 4 帧"></a><figcaption>第 4 帧 · 10.524 秒 · ep1_s3_10.524.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/4/frames/ep1_s3_11.543.jpg" aria-label="放大 EP1-S3 第 5 帧"><img src="../../../.local/share/dramatear/work/4/frames/ep1_s3_11.543.jpg" loading="lazy" alt="EP1-S3 第 5 帧"></a><figcaption>第 5 帧 · 11.543 秒 · ep1_s3_11.543.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色A&quot;, &quot;角色B&quot;]</dd>
+<dt>地点</dt><dd>室内；末帧背景可见玻璃与金属框架</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s3_7.467.jpg)可见角色A面部正面近景，目光朝向前方，无大幅度肢体动作；第2帧(ep1_s3_8.486.jpg)可见角色A仍正面朝向镜头方向；第3帧(ep1_s3_9.505.jpg)可见角色A目光略微低垂；第4帧(ep1_s3_10.524.jpg)可见角色A嘴角微微上扬呈浅笑；第5帧(ep1_s3_11.543.jpg)可见角色B低头，视线向下，嘴唇微张。</dd>
+<dt>情绪</dt><dd>[&quot;含泪&quot;, &quot;悲伤&quot;, &quot;浅笑&quot;, &quot;低垂&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;灰色连帽卫衣&quot;, &quot;黑色冰球服&quot;]</dd>
+<dt>景别</dt><dd>近景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP1-S3 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP1-S3-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP1-S3-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP1-S3-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP1-S3-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP1-S3-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP1-S3-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP1-S3-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP1-S3-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP1-S3-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP1-S3-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<p><a href="#top">返回页首</a></p></section>
+<section id="EP2"><h2>EP2 · 8 卡</h2>
+<p>任务 #7 第 2 集 · video_id 2 · <a href="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4">整段原视频</a> · <a href="../../../.local/share/dramatear/work/2/cards/l1.json">原卡 JSON</a></p>
+<h3 id="EP2-anchors">角色锚点</h3><div class="gallery anchors">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s8_52.05.jpg" aria-label="放大 角色A 锚点 ep1_s8_52.05.jpg"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s8_52.05.jpg" loading="lazy" alt="角色A 锚点 ep1_s8_52.05.jpg"></a><figcaption>角色A · ep1_s8_52.05.jpg · 年轻女性，白皙肤色，深棕色及胸长发呈大波浪自然卷、中分带碎发，佩戴大圆框眼镜，眉毛细弯，棕色眼睛，椭圆脸型，鼻梁挺直，唇形饱满，身形纤细高挑；常穿棕色粗针织毛衣配深色牛仔裤</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s6_38.495.jpg" aria-label="放大 角色B 锚点 ep1_s6_38.495.jpg"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s6_38.495.jpg" loading="lazy" alt="角色B 锚点 ep1_s6_38.495.jpg"></a><figcaption>角色B · ep1_s6_38.495.jpg · 年轻男性，浅肤色，深棕色蓬松短卷发、发量多且向后自然分，浓眉深目、眼窝略深，鼻梁高挺，下颌线分明，身形高大健壮、肩宽；常穿深蓝色棒球夹克或冰球服</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s7_45.187.jpg" aria-label="放大 角色C 锚点 ep1_s7_45.187.jpg"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s7_45.187.jpg" loading="lazy" alt="角色C 锚点 ep1_s7_45.187.jpg"></a><figcaption>角色C · ep1_s7_45.187.jpg · 年轻黑人男性，深棕肤色，黑色短卷发、两侧修剪较短顶部卷曲，浓眉大眼，唇形较厚，脸型偏长，身形中高偏瘦；常穿黑色连帽卫衣并背双肩包</figcaption></figure>
+</div>
+<article id="EP2-S1"><h3>EP2-S1 · 0.000–3.042 秒</h3>
+<p><span class="tag flag">原 review=true</span> · <a href="#EP2-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=0.000,3.042">打开原视频片段</a></p>
+<p>相关待判　<a href="#issue-1">#1 手机归属</a> · <a href="#issue-4">#4 未知人物数量</a> · <a href="#issue-5">#5 储物柜方位</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=0.000,3.042" data-start="0.000" data-end="3.042"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s1_0.304.jpg" aria-label="放大 EP2-S1 第 1 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s1_0.304.jpg" loading="lazy" alt="EP2-S1 第 1 帧"></a><figcaption>第 1 帧 · 0.304 秒 · ep1_s1_0.304.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s1_0.913.jpg" aria-label="放大 EP2-S1 第 2 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s1_0.913.jpg" loading="lazy" alt="EP2-S1 第 2 帧"></a><figcaption>第 2 帧 · 0.913 秒 · ep1_s1_0.913.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s1_1.521.jpg" aria-label="放大 EP2-S1 第 3 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s1_1.521.jpg" loading="lazy" alt="EP2-S1 第 3 帧"></a><figcaption>第 3 帧 · 1.521 秒 · ep1_s1_1.521.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s1_2.129.jpg" aria-label="放大 EP2-S1 第 4 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s1_2.129.jpg" loading="lazy" alt="EP2-S1 第 4 帧"></a><figcaption>第 4 帧 · 2.129 秒 · ep1_s1_2.129.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s1_2.738.jpg" aria-label="放大 EP2-S1 第 5 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s1_2.738.jpg" loading="lazy" alt="EP2-S1 第 5 帧"></a><figcaption>第 5 帧 · 2.738 秒 · ep1_s1_2.738.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色A&quot;, &quot;角色B&quot;, &quot;角色C&quot;, &quot;未知角色&quot;]</dd>
+<dt>地点</dt><dd>学校走廊，两侧有蓝色储物柜</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s1_0.304.jpg)可见角色A双手捧书低头边走边看，角色C倚储物柜手持手机，角色B倚储物柜站立；第2帧(ep1_s1_0.913.jpg)可见角色A继续捧书前行，金发女生在背景走动；第3帧(ep1_s1_1.521.jpg)可见角色A抬右手扶眼镜，金发女生与角色B面部贴近；第4帧(ep1_s1_2.129.jpg)可见角色A右手扶着眼镜、左手持书，金发女生与角色B面部相贴呈接吻姿态；第5帧(ep1_s1_2.738.jpg)可见角色A右手搭在书本上缘，金发女生转身面向镜头方向微笑，角色B看向金发女生，角色C面带微笑</dd>
+<dt>情绪</dt><dd>[&quot;平静&quot;, &quot;专注&quot;, &quot;愉快&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;圆框眼镜&quot;, &quot;棕色针织毛衣&quot;, &quot;深色牛仔裤&quot;, &quot;黑色双肩包&quot;, &quot;书本&quot;, &quot;黑色连帽卫衣&quot;, &quot;深蓝棒球夹克&quot;, &quot;白色开衫&quot;, &quot;手机&quot;, &quot;冰球杆&quot;]</dd>
+<dt>景别</dt><dd>中景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP2-S1 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP2-S1-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP2-S1-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP2-S1-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP2-S1-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP2-S1-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP2-S1-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP2-S1-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP2-S1-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP2-S1-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP2-S1-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP2-S2"><h3>EP2-S2 · 3.042–12.833 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP2-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=3.042,12.833">打开原视频片段</a></p>
+<p>相关待判　<a href="#issue-2">#2 画面边缘人物</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=3.042,12.833" data-start="3.042" data-end="12.833"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s2_4.021.jpg" aria-label="放大 EP2-S2 第 1 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s2_4.021.jpg" loading="lazy" alt="EP2-S2 第 1 帧"></a><figcaption>第 1 帧 · 4.021 秒 · ep1_s2_4.021.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s2_5.979.jpg" aria-label="放大 EP2-S2 第 2 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s2_5.979.jpg" loading="lazy" alt="EP2-S2 第 2 帧"></a><figcaption>第 2 帧 · 5.979 秒 · ep1_s2_5.979.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s2_7.938.jpg" aria-label="放大 EP2-S2 第 3 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s2_7.938.jpg" loading="lazy" alt="EP2-S2 第 3 帧"></a><figcaption>第 3 帧 · 7.938 秒 · ep1_s2_7.938.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s2_9.896.jpg" aria-label="放大 EP2-S2 第 4 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s2_9.896.jpg" loading="lazy" alt="EP2-S2 第 4 帧"></a><figcaption>第 4 帧 · 9.896 秒 · ep1_s2_9.896.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s2_11.854.jpg" aria-label="放大 EP2-S2 第 5 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s2_11.854.jpg" loading="lazy" alt="EP2-S2 第 5 帧"></a><figcaption>第 5 帧 · 11.854 秒 · ep1_s2_11.854.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色C&quot;, &quot;角色B&quot;, &quot;角色A&quot;]</dd>
+<dt>地点</dt><dd>学校走廊储物柜旁</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s2_4.021.jpg)可见角色C张嘴带笑，看向身旁的角色B；角色B靠在储物柜上，低头看双手持握的手机；右侧前景一名穿深蓝夹克的男生部分入画，身侧有冰球杆；第2帧(ep1_s2_5.979.jpg)可见角色C闭嘴微笑，目光朝向角色B；角色B仍低头看手机，嘴角微扬；第3帧(ep1_s2_7.938.jpg)可见角色C侧头注视角色B；角色B低头看手机并微笑；第4帧(ep1_s2_9.896.jpg)可见角色C头部微歪、目光朝向角色B方向；角色B低头看手机微笑；第5帧(ep1_s2_11.854.jpg)可见前景一名背对镜头的男生手持亮屏手机望向走廊，角色A站在储物柜前低头，一只手在柜门锁扣处、另一只手持书本，背黑色双肩包，背景走廊有学生走动</dd>
+<dt>情绪</dt><dd>[&quot;轻松&quot;, &quot;愉悦&quot;, &quot;专注&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;深蓝色棒球夹克&quot;, &quot;黑色连帽卫衣&quot;, &quot;双肩包&quot;, &quot;手机&quot;, &quot;冰球杆&quot;, &quot;棕色粗针织毛衣&quot;, &quot;圆框眼镜&quot;, &quot;书本&quot;, &quot;牛仔裤&quot;]</dd>
+<dt>景别</dt><dd>中景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP2-S2 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP2-S2-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP2-S2-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP2-S2-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP2-S2-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP2-S2-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP2-S2-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP2-S2-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP2-S2-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP2-S2-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP2-S2-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP2-S3"><h3>EP2-S3 · 12.833–22.792 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP2-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=12.833,22.792">打开原视频片段</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=12.833,22.792" data-start="12.833" data-end="22.792"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s3_13.829.jpg" aria-label="放大 EP2-S3 第 1 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s3_13.829.jpg" loading="lazy" alt="EP2-S3 第 1 帧"></a><figcaption>第 1 帧 · 13.829 秒 · ep1_s3_13.829.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s3_15.821.jpg" aria-label="放大 EP2-S3 第 2 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s3_15.821.jpg" loading="lazy" alt="EP2-S3 第 2 帧"></a><figcaption>第 2 帧 · 15.821 秒 · ep1_s3_15.821.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s3_17.812.jpg" aria-label="放大 EP2-S3 第 3 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s3_17.812.jpg" loading="lazy" alt="EP2-S3 第 3 帧"></a><figcaption>第 3 帧 · 17.812 秒 · ep1_s3_17.812.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s3_19.804.jpg" aria-label="放大 EP2-S3 第 4 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s3_19.804.jpg" loading="lazy" alt="EP2-S3 第 4 帧"></a><figcaption>第 4 帧 · 19.804 秒 · ep1_s3_19.804.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s3_21.796.jpg" aria-label="放大 EP2-S3 第 5 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s3_21.796.jpg" loading="lazy" alt="EP2-S3 第 5 帧"></a><figcaption>第 5 帧 · 21.796 秒 · ep1_s3_21.796.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色B&quot;, &quot;角色C&quot;]</dd>
+<dt>地点</dt><dd>学校走廊储物柜旁</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s3_13.829.jpg)可见角色B双手持手机低头查看，角色C背双肩包站于其左侧、头转向角色B；第2帧(ep1_s3_15.821.jpg)可见角色B仍双手持手机、视线离开手机望向镜头方向，角色C嘴部张开、视线朝向角色B；第3帧(ep1_s3_17.812.jpg)可见角色C嘴部张开，角色B持手机望向镜头方向；第4帧(ep1_s3_19.804.jpg)可见角色C嘴部张开，角色B持手机望向同一方向；第5帧(ep1_s3_21.796.jpg)可见角色C嘴微张、头偏向角色B一侧，角色B持手机望向镜头方向。</dd>
+<dt>情绪</dt><dd>[&quot;平静&quot;, &quot;专注&quot;, &quot;放松&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;深蓝色棒球夹克&quot;, &quot;黑色连帽卫衣&quot;, &quot;双肩包&quot;, &quot;手机&quot;]</dd>
+<dt>景别</dt><dd>中景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP2-S3 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP2-S3-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP2-S3-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP2-S3-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP2-S3-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP2-S3-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP2-S3-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP2-S3-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP2-S3-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP2-S3-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP2-S3-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP2-S4"><h3>EP2-S4 · 22.792–28.042 秒</h3>
+<p><span class="tag flag">原 review=true</span> · <a href="#EP2-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=22.792,28.042">打开原视频片段</a></p>
+<p>相关待判　<a href="#issue-6">#6 背景角色 A</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=22.792,28.042" data-start="22.792" data-end="28.042"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s4_23.317.jpg" aria-label="放大 EP2-S4 第 1 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s4_23.317.jpg" loading="lazy" alt="EP2-S4 第 1 帧"></a><figcaption>第 1 帧 · 23.317 秒 · ep1_s4_23.317.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s4_24.367.jpg" aria-label="放大 EP2-S4 第 2 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s4_24.367.jpg" loading="lazy" alt="EP2-S4 第 2 帧"></a><figcaption>第 2 帧 · 24.367 秒 · ep1_s4_24.367.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s4_25.417.jpg" aria-label="放大 EP2-S4 第 3 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s4_25.417.jpg" loading="lazy" alt="EP2-S4 第 3 帧"></a><figcaption>第 3 帧 · 25.417 秒 · ep1_s4_25.417.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s4_26.467.jpg" aria-label="放大 EP2-S4 第 4 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s4_26.467.jpg" loading="lazy" alt="EP2-S4 第 4 帧"></a><figcaption>第 4 帧 · 26.467 秒 · ep1_s4_26.467.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s4_27.517.jpg" aria-label="放大 EP2-S4 第 5 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s4_27.517.jpg" loading="lazy" alt="EP2-S4 第 5 帧"></a><figcaption>第 5 帧 · 27.517 秒 · ep1_s4_27.517.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色B&quot;, &quot;未知角色&quot;]</dd>
+<dt>地点</dt><dd>学校走廊（储物柜与暖光窗户）</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s4_23.317.jpg)可见角色B位于前景左侧，低头注视手中拿着的深色手机；背景处一名长发者背对镜头站在储物柜前，手持白色书本状物品，背黑色双肩包；第2帧(ep1_s4_24.367.jpg)可见角色B抬起头，视线转向镜头方向并挑眉，背景人物仍立于储物柜前；第3帧(ep1_s4_25.417.jpg)可见角色B保持看向镜头方向，嘴角上扬微笑；第4帧(ep1_s4_26.467.jpg)可见角色B嘴唇微撅，仍看向镜头方向；第5帧(ep1_s4_27.517.jpg)可见角色B再次露出微笑，背景人物仍在储物柜前。</dd>
+<dt>情绪</dt><dd>[&quot;专注&quot;, &quot;疑惑&quot;, &quot;愉悦&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;深蓝色棒球夹克&quot;, &quot;手机&quot;, &quot;棕色上衣&quot;, &quot;黑色双肩包&quot;, &quot;书本&quot;, &quot;储物柜&quot;]</dd>
+<dt>景别</dt><dd>近景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP2-S4 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP2-S4-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP2-S4-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP2-S4-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP2-S4-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP2-S4-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP2-S4-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP2-S4-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP2-S4-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP2-S4-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP2-S4-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP2-S5"><h3>EP2-S5 · 28.042–37.833 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP2-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=28.042,37.833">打开原视频片段</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=28.042,37.833" data-start="28.042" data-end="37.833"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s5_29.021.jpg" aria-label="放大 EP2-S5 第 1 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s5_29.021.jpg" loading="lazy" alt="EP2-S5 第 1 帧"></a><figcaption>第 1 帧 · 29.021 秒 · ep1_s5_29.021.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s5_30.979.jpg" aria-label="放大 EP2-S5 第 2 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s5_30.979.jpg" loading="lazy" alt="EP2-S5 第 2 帧"></a><figcaption>第 2 帧 · 30.979 秒 · ep1_s5_30.979.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s5_32.938.jpg" aria-label="放大 EP2-S5 第 3 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s5_32.938.jpg" loading="lazy" alt="EP2-S5 第 3 帧"></a><figcaption>第 3 帧 · 32.938 秒 · ep1_s5_32.938.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s5_34.896.jpg" aria-label="放大 EP2-S5 第 4 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s5_34.896.jpg" loading="lazy" alt="EP2-S5 第 4 帧"></a><figcaption>第 4 帧 · 34.896 秒 · ep1_s5_34.896.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s5_36.854.jpg" aria-label="放大 EP2-S5 第 5 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s5_36.854.jpg" loading="lazy" alt="EP2-S5 第 5 帧"></a><figcaption>第 5 帧 · 36.854 秒 · ep1_s5_36.854.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色A&quot;, &quot;角色B&quot;, &quot;角色C&quot;]</dd>
+<dt>地点</dt><dd>学校走廊储物柜前</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s5_29.021.jpg)可见角色A侧身站在储物柜前、怀抱书本、头微低，角色B站在其右后方、一只手插在裤袋里、闭眼仰头，角色C站在两人身后走廊中；第2帧(ep1_s5_30.979.jpg)可见角色A双臂交叉将书抱在胸前、面向储物柜，角色B头微侧张着嘴、一只手插在裤袋里，背景可见角色C及其他学生；第3帧(ep1_s5_32.938.jpg)可见角色A抬头望向右侧的角色B、双手抱书于胸前，角色B背对镜头部分入画；第4帧(ep1_s5_34.896.jpg)可见角色A抬头注视角色B、嘴角上扬，角色B低头看向角色A、面带笑容；第5帧(ep1_s5_36.854.jpg)可见角色A张着嘴面向角色B、双手抱书于胸前，角色B低头面向角色A、部分入画。</dd>
+<dt>情绪</dt><dd>[&quot;平静&quot;, &quot;专注&quot;, &quot;轻松&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;圆框眼镜&quot;, &quot;棕色针织毛衣&quot;, &quot;深色牛仔裤&quot;, &quot;书本&quot;, &quot;藏蓝色棒球夹克&quot;, &quot;黑色上衣&quot;, &quot;双肩包&quot;, &quot;黑色连帽卫衣&quot;]</dd>
+<dt>景别</dt><dd>过肩</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP2-S5 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP2-S5-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP2-S5-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP2-S5-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP2-S5-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP2-S5-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP2-S5-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP2-S5-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP2-S5-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP2-S5-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP2-S5-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP2-S6"><h3>EP2-S6 · 37.833–44.458 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP2-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=37.833,44.458">打开原视频片段</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=37.833,44.458" data-start="37.833" data-end="44.458"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s6_38.495.jpg" aria-label="放大 EP2-S6 第 1 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s6_38.495.jpg" loading="lazy" alt="EP2-S6 第 1 帧"></a><figcaption>第 1 帧 · 38.495 秒 · ep1_s6_38.495.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s6_39.82.jpg" aria-label="放大 EP2-S6 第 2 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s6_39.82.jpg" loading="lazy" alt="EP2-S6 第 2 帧"></a><figcaption>第 2 帧 · 39.82 秒 · ep1_s6_39.82.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s6_41.145.jpg" aria-label="放大 EP2-S6 第 3 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s6_41.145.jpg" loading="lazy" alt="EP2-S6 第 3 帧"></a><figcaption>第 3 帧 · 41.145 秒 · ep1_s6_41.145.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s6_42.471.jpg" aria-label="放大 EP2-S6 第 4 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s6_42.471.jpg" loading="lazy" alt="EP2-S6 第 4 帧"></a><figcaption>第 4 帧 · 42.471 秒 · ep1_s6_42.471.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s6_43.795.jpg" aria-label="放大 EP2-S6 第 5 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s6_43.795.jpg" loading="lazy" alt="EP2-S6 第 5 帧"></a><figcaption>第 5 帧 · 43.795 秒 · ep1_s6_43.795.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色A&quot;, &quot;角色B&quot;, &quot;角色C&quot;]</dd>
+<dt>地点</dt><dd>学校走廊</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s6_38.495.jpg)可见角色B低头看向面前的角色A，嘴微张带笑；角色A背对镜头站立，肩上挎包带可见；角色C站在背景处注视二人。第2帧(ep1_s6_39.82.jpg)可见角色B面向角色A张嘴说话；角色A仍背对镜头；角色C在背景注视。第3帧(ep1_s6_41.145.jpg)可见角色B抬眉张嘴说话；角色A侧脸转向角色B、佩戴圆框眼镜；角色C在背景注视。第4帧(ep1_s6_42.471.jpg)可见角色B闭嘴微笑注视角色A；角色A侧脸可见；背景中角色C低头带笑。第5帧(ep1_s6_43.795.jpg)可见角色B张嘴说话、目光朝向角色A；角色A侧脸面向角色B；角色C在背景带笑注视。</dd>
+<dt>情绪</dt><dd>[&quot;愉悦&quot;, &quot;轻松&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;圆框眼镜&quot;, &quot;棕色针织毛衣&quot;, &quot;单肩包&quot;, &quot;深蓝色棒球夹克&quot;, &quot;黑色T恤&quot;, &quot;黑色连帽卫衣&quot;, &quot;双肩包&quot;]</dd>
+<dt>景别</dt><dd>过肩</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP2-S6 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP2-S6-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP2-S6-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP2-S6-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP2-S6-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP2-S6-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP2-S6-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP2-S6-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP2-S6-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP2-S6-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP2-S6-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP2-S7"><h3>EP2-S7 · 44.458–51.750 秒</h3>
+<p><span class="tag flag">原 review=true</span> · <a href="#EP2-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=44.458,51.750">打开原视频片段</a></p>
+<p>相关待判　<a href="#issue-3">#3 角色 B 是否漏列</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=44.458,51.750" data-start="44.458" data-end="51.750"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s7_45.187.jpg" aria-label="放大 EP2-S7 第 1 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s7_45.187.jpg" loading="lazy" alt="EP2-S7 第 1 帧"></a><figcaption>第 1 帧 · 45.187 秒 · ep1_s7_45.187.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s7_46.646.jpg" aria-label="放大 EP2-S7 第 2 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s7_46.646.jpg" loading="lazy" alt="EP2-S7 第 2 帧"></a><figcaption>第 2 帧 · 46.646 秒 · ep1_s7_46.646.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s7_48.104.jpg" aria-label="放大 EP2-S7 第 3 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s7_48.104.jpg" loading="lazy" alt="EP2-S7 第 3 帧"></a><figcaption>第 3 帧 · 48.104 秒 · ep1_s7_48.104.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s7_49.562.jpg" aria-label="放大 EP2-S7 第 4 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s7_49.562.jpg" loading="lazy" alt="EP2-S7 第 4 帧"></a><figcaption>第 4 帧 · 49.562 秒 · ep1_s7_49.562.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s7_51.021.jpg" aria-label="放大 EP2-S7 第 5 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s7_51.021.jpg" loading="lazy" alt="EP2-S7 第 5 帧"></a><figcaption>第 5 帧 · 51.021 秒 · ep1_s7_51.021.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色C&quot;, &quot;角色A&quot;, &quot;未知角色&quot;]</dd>
+<dt>地点</dt><dd>学校走廊</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s7_45.187.jpg)可见穿黑色连帽卫衣、肩背双肩包带站的男生站在走廊里，面带微笑看向画面前景处一名背对镜头的虚焦人物，他身后还站着两名男生；第2帧(ep1_s7_46.646.jpg)可见长发女生面部特写，她目光朝向画面右侧仅露出部分头部的人，双唇闭合；第3帧(ep1_s7_48.104.jpg)可见该女生张着嘴面向右侧人物，呈说话状态；第4帧(ep1_s7_49.562.jpg)可见女生嘴唇闭合，仍看向右侧人物，两人距离很近；第5帧(ep1_s7_51.021.jpg)可见女生张嘴露齿，面向右侧人物说话。</dd>
+<dt>情绪</dt><dd>[&quot;微笑&quot;, &quot;专注&quot;, &quot;认真&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;黑色连帽卫衣&quot;, &quot;双肩包&quot;, &quot;圆框眼镜&quot;, &quot;深棕色针织毛衣&quot;, &quot;深蓝色棒球外套&quot;, &quot;牛仔外套&quot;]</dd>
+<dt>景别</dt><dd>近景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP2-S7 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP2-S7-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP2-S7-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP2-S7-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP2-S7-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP2-S7-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP2-S7-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP2-S7-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP2-S7-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP2-S7-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP2-S7-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP2-S8"><h3>EP2-S8 · 51.750–54.753 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP2-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=51.750,54.753">打开原视频片段</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/30ed16db23c44b9694f20a064c87c009.mp4#t=51.750,54.753" data-start="51.750" data-end="54.753"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s8_52.05.jpg" aria-label="放大 EP2-S8 第 1 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s8_52.05.jpg" loading="lazy" alt="EP2-S8 第 1 帧"></a><figcaption>第 1 帧 · 52.05 秒 · ep1_s8_52.05.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s8_52.651.jpg" aria-label="放大 EP2-S8 第 2 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s8_52.651.jpg" loading="lazy" alt="EP2-S8 第 2 帧"></a><figcaption>第 2 帧 · 52.651 秒 · ep1_s8_52.651.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s8_53.252.jpg" aria-label="放大 EP2-S8 第 3 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s8_53.252.jpg" loading="lazy" alt="EP2-S8 第 3 帧"></a><figcaption>第 3 帧 · 53.252 秒 · ep1_s8_53.252.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s8_53.852.jpg" aria-label="放大 EP2-S8 第 4 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s8_53.852.jpg" loading="lazy" alt="EP2-S8 第 4 帧"></a><figcaption>第 4 帧 · 53.852 秒 · ep1_s8_53.852.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/2/frames/ep1_s8_54.453.jpg" aria-label="放大 EP2-S8 第 5 帧"><img src="../../../.local/share/dramatear/work/2/frames/ep1_s8_54.453.jpg" loading="lazy" alt="EP2-S8 第 5 帧"></a><figcaption>第 5 帧 · 54.453 秒 · ep1_s8_54.453.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色A&quot;, &quot;角色B&quot;]</dd>
+<dt>地点</dt><dd>储物柜走廊</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s8_52.05.jpg)可见男生站在女生身侧，一只手臂抬起撑在储物柜上，低头看向女生，女生背靠储物柜怀抱书本抬头看向男生；第2帧(ep1_s8_52.651.jpg)可见男生手臂撑柜俯身靠近女生，女生靠柜抱书回望；第3帧(ep1_s8_53.252.jpg)可见男生低头注视女生、女生抬头回望的靠柜姿势；第4帧(ep1_s8_53.852.jpg)可见男生撑柜俯身、女生抱书靠柜对视；第5帧(ep1_s8_54.453.jpg)可见男生撑柜低头、女生靠柜抬头的对视姿势</dd>
+<dt>情绪</dt><dd>[&quot;平静&quot;, &quot;专注&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;圆框眼镜&quot;, &quot;棕色针织毛衣&quot;, &quot;双肩包&quot;, &quot;书本&quot;, &quot;深蓝冰球服&quot;]</dd>
+<dt>景别</dt><dd>中景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;A VERTICAL DRAMA SERIES / He bet he could make her fall in love. He never expected to fall first. / THE HOCKEY CAPTAIN&#x27;S Bet&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP2-S8 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP2-S8-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP2-S8-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP2-S8-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP2-S8-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP2-S8-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP2-S8-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP2-S8-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP2-S8-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP2-S8-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP2-S8-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<p><a href="#top">返回页首</a></p></section>
+<section id="EP3"><h2>EP3 · 4 卡</h2>
+<p>任务 #7 第 4 集 · video_id 5 · <a href="../../../.local/share/dramatear/videos/cc311db8329d466b829f31a47e60d0ba.mp4">整段原视频</a> · <a href="../../../.local/share/dramatear/work/5/cards/l1.json">原卡 JSON</a></p>
+<h3 id="EP3-anchors">角色锚点</h3><div class="gallery anchors">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s2_3.72.jpg" aria-label="放大 角色A 锚点 ep1_s2_3.72.jpg"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s2_3.72.jpg" loading="lazy" alt="角色A 锚点 ep1_s2_3.72.jpg"></a><figcaption>角色A · ep1_s2_3.72.jpg · 年轻女性，白皙肤色带浅雀斑，深棕色及胸长发呈自然波浪卷、中分带碎发，佩戴大圆框玳瑁纹眼镜，眉毛细弯，浅棕眼睛，椭圆脸型，鼻梁挺直，唇形饱满，身形纤细；本集穿棕色针织毛衣并背单肩包</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s1_1.jpg" aria-label="放大 角色B 锚点 ep1_s1_1.jpg"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s1_1.jpg" loading="lazy" alt="角色B 锚点 ep1_s1_1.jpg"></a><figcaption>角色B · ep1_s1_1.jpg · 年轻男性，浅肤色，深棕色蓬松短卷发、发量多且向后自然分、额前有散落碎发，一侧眉部有一道浅疤，浓眉蓝眼、眼窝略深，鼻梁高挺，下颌线分明，身形高大健壮、肩宽；本集穿黑色连帽卫衣，另见深蓝色冰球队服</figcaption></figure>
+<p class="muted">角色C · 本集无锚点</p>
+</div>
+<article id="EP3-S1"><h3>EP3-S1 · 0.000–3.333 秒</h3>
+<p><span class="tag flag">原 review=true</span> · <a href="#EP3-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/cc311db8329d466b829f31a47e60d0ba.mp4#t=0.000,3.333">打开原视频片段</a></p>
+<p>相关待判　<a href="#issue-7">#7 左缘角色 A</a> · <a href="#issue-8">#8 地点空缺</a> · <a href="#issue-13">#13 角色 B 瞳色</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/cc311db8329d466b829f31a47e60d0ba.mp4#t=0.000,3.333" data-start="0.000" data-end="3.333"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s1_0.333.jpg" aria-label="放大 EP3-S1 第 1 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s1_0.333.jpg" loading="lazy" alt="EP3-S1 第 1 帧"></a><figcaption>第 1 帧 · 0.333 秒 · ep1_s1_0.333.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s1_1.jpg" aria-label="放大 EP3-S1 第 2 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s1_1.jpg" loading="lazy" alt="EP3-S1 第 2 帧"></a><figcaption>第 2 帧 · 1 秒 · ep1_s1_1.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s1_1.667.jpg" aria-label="放大 EP3-S1 第 3 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s1_1.667.jpg" loading="lazy" alt="EP3-S1 第 3 帧"></a><figcaption>第 3 帧 · 1.667 秒 · ep1_s1_1.667.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s1_2.333.jpg" aria-label="放大 EP3-S1 第 4 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s1_2.333.jpg" loading="lazy" alt="EP3-S1 第 4 帧"></a><figcaption>第 4 帧 · 2.333 秒 · ep1_s1_2.333.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s1_3.jpg" aria-label="放大 EP3-S1 第 5 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s1_3.jpg" loading="lazy" alt="EP3-S1 第 5 帧"></a><figcaption>第 5 帧 · 3 秒 · ep1_s1_3.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色B&quot;, &quot;未知角色&quot;]</dd>
+<dt>地点</dt><dd><em>原字段为空</em></dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s1_0.333.jpg)可见：角色B面部特写，头部略向画面左侧偏，视线朝向画面左侧，嘴角微微上扬；画面左下角边缘露出另一人的卷曲发丝和浅色针织衣物一角；第2帧(ep1_s1_1.jpg)可见：角色B头部姿态与前一帧相近，嘴闭合，嘴角上扬，视线朝向画面左侧；第3帧(ep1_s1_1.667.jpg)可见：角色B嘴微张，似在说话，视线朝向画面左侧；第4帧(ep1_s1_2.333.jpg)可见：角色B嘴张开露出牙齿，似在说话，视线朝向画面左侧；第5帧(ep1_s1_3.jpg)可见：角色B嘴微张、嘴角上扬，视线朝向画面左侧</dd>
+<dt>情绪</dt><dd>[&quot;微笑&quot;, &quot;放松&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;黑色连帽卫衣&quot;, &quot;浅色针织衣物&quot;]</dd>
+<dt>景别</dt><dd>近景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP3-S1 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP3-S1-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP3-S1-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP3-S1-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP3-S1-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP3-S1-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP3-S1-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP3-S1-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP3-S1-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP3-S1-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP3-S1-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP3-S2"><h3>EP3-S2 · 3.333–7.200 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP3-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/cc311db8329d466b829f31a47e60d0ba.mp4#t=3.333,7.200">打开原视频片段</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/cc311db8329d466b829f31a47e60d0ba.mp4#t=3.333,7.200" data-start="3.333" data-end="7.200"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s2_3.72.jpg" aria-label="放大 EP3-S2 第 1 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s2_3.72.jpg" loading="lazy" alt="EP3-S2 第 1 帧"></a><figcaption>第 1 帧 · 3.72 秒 · ep1_s2_3.72.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s2_4.493.jpg" aria-label="放大 EP3-S2 第 2 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s2_4.493.jpg" loading="lazy" alt="EP3-S2 第 2 帧"></a><figcaption>第 2 帧 · 4.493 秒 · ep1_s2_4.493.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s2_5.267.jpg" aria-label="放大 EP3-S2 第 3 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s2_5.267.jpg" loading="lazy" alt="EP3-S2 第 3 帧"></a><figcaption>第 3 帧 · 5.267 秒 · ep1_s2_5.267.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s2_6.04.jpg" aria-label="放大 EP3-S2 第 4 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s2_6.04.jpg" loading="lazy" alt="EP3-S2 第 4 帧"></a><figcaption>第 4 帧 · 6.04 秒 · ep1_s2_6.04.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s2_6.813.jpg" aria-label="放大 EP3-S2 第 5 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s2_6.813.jpg" loading="lazy" alt="EP3-S2 第 5 帧"></a><figcaption>第 5 帧 · 6.813 秒 · ep1_s2_6.813.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色A&quot;]</dd>
+<dt>地点</dt><dd>室内（背景虚化）</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s2_3.72.jpg)可见角色A低头注视面前一本翻开的粉色封面书，视线落在书页上；第2帧(ep1_s2_4.493.jpg)可见她保持低头看书姿势，视线向下；第3帧(ep1_s2_5.267.jpg)可见她视线仍向下，口部张开呈说话口型；第4帧(ep1_s2_6.04.jpg)可见她口部张开、视线向下，仍对着书页方向；第5帧(ep1_s2_6.813.jpg)可见她口部闭合、嘴角微上扬，依旧低头看手中的书。</dd>
+<dt>情绪</dt><dd>[&quot;专注&quot;, &quot;平静&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;圆框玳瑁纹眼镜&quot;, &quot;深色上衣&quot;, &quot;粉色封面书&quot;]</dd>
+<dt>景别</dt><dd>近景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP3-S2 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP3-S2-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP3-S2-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP3-S2-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP3-S2-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP3-S2-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP3-S2-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP3-S2-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP3-S2-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP3-S2-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP3-S2-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP3-S3"><h3>EP3-S3 · 7.200–10.000 秒</h3>
+<p><span class="tag flag">原 review=true</span> · <a href="#EP3-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/cc311db8329d466b829f31a47e60d0ba.mp4#t=7.200,10.000">打开原视频片段</a></p>
+<p>相关待判　<a href="#issue-9">#9 左缘角色 A</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/cc311db8329d466b829f31a47e60d0ba.mp4#t=7.200,10.000" data-start="7.200" data-end="10.000"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s3_7.48.jpg" aria-label="放大 EP3-S3 第 1 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s3_7.48.jpg" loading="lazy" alt="EP3-S3 第 1 帧"></a><figcaption>第 1 帧 · 7.48 秒 · ep1_s3_7.48.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s3_8.04.jpg" aria-label="放大 EP3-S3 第 2 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s3_8.04.jpg" loading="lazy" alt="EP3-S3 第 2 帧"></a><figcaption>第 2 帧 · 8.04 秒 · ep1_s3_8.04.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s3_8.6.jpg" aria-label="放大 EP3-S3 第 3 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s3_8.6.jpg" loading="lazy" alt="EP3-S3 第 3 帧"></a><figcaption>第 3 帧 · 8.6 秒 · ep1_s3_8.6.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s3_9.16.jpg" aria-label="放大 EP3-S3 第 4 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s3_9.16.jpg" loading="lazy" alt="EP3-S3 第 4 帧"></a><figcaption>第 4 帧 · 9.16 秒 · ep1_s3_9.16.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s3_9.72.jpg" aria-label="放大 EP3-S3 第 5 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s3_9.72.jpg" loading="lazy" alt="EP3-S3 第 5 帧"></a><figcaption>第 5 帧 · 9.72 秒 · ep1_s3_9.72.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色B&quot;, &quot;未知角色&quot;]</dd>
+<dt>地点</dt><dd>室内</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s3_7.48.jpg)可见角色B侧头看向画面左侧，嘴唇微张；第2帧(ep1_s3_8.04.jpg)可见角色B目光下垂、咧嘴露齿大笑；第3帧(ep1_s3_8.6.jpg)可见角色B低头微笑，一只手贴在其胸前黑色卫衣上；第4帧(ep1_s3_9.16.jpg)可见角色B目光转向画面左侧、嘴微张带笑，手贴在胸前；第5帧(ep1_s3_9.72.jpg)可见角色B看向画面左侧微笑，手仍贴在胸前。各帧画面左缘仅露出旁人米色针织衣物边缘与模糊发丝，无法确认其身份。</dd>
+<dt>情绪</dt><dd>[&quot;愉悦&quot;, &quot;放松&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;黑色连帽卫衣&quot;, &quot;米色针织衣角&quot;]</dd>
+<dt>景别</dt><dd>近景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP3-S3 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP3-S3-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP3-S3-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP3-S3-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP3-S3-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP3-S3-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP3-S3-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP3-S3-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP3-S3-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP3-S3-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP3-S3-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP3-S4"><h3>EP3-S4 · 10.000–13.034 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP3-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/cc311db8329d466b829f31a47e60d0ba.mp4#t=10.000,13.034">打开原视频片段</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/cc311db8329d466b829f31a47e60d0ba.mp4#t=10.000,13.034" data-start="10.000" data-end="13.034"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s4_10.303.jpg" aria-label="放大 EP3-S4 第 1 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s4_10.303.jpg" loading="lazy" alt="EP3-S4 第 1 帧"></a><figcaption>第 1 帧 · 10.303 秒 · ep1_s4_10.303.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s4_10.91.jpg" aria-label="放大 EP3-S4 第 2 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s4_10.91.jpg" loading="lazy" alt="EP3-S4 第 2 帧"></a><figcaption>第 2 帧 · 10.91 秒 · ep1_s4_10.91.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s4_11.517.jpg" aria-label="放大 EP3-S4 第 3 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s4_11.517.jpg" loading="lazy" alt="EP3-S4 第 3 帧"></a><figcaption>第 3 帧 · 11.517 秒 · ep1_s4_11.517.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s4_12.124.jpg" aria-label="放大 EP3-S4 第 4 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s4_12.124.jpg" loading="lazy" alt="EP3-S4 第 4 帧"></a><figcaption>第 4 帧 · 12.124 秒 · ep1_s4_12.124.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/5/frames/ep1_s4_12.731.jpg" aria-label="放大 EP3-S4 第 5 帧"><img src="../../../.local/share/dramatear/work/5/frames/ep1_s4_12.731.jpg" loading="lazy" alt="EP3-S4 第 5 帧"></a><figcaption>第 5 帧 · 12.731 秒 · ep1_s4_12.731.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色A&quot;, &quot;角色B&quot;]</dd>
+<dt>地点</dt><dd>储物柜走廊</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s4_10.303.jpg)可见女生背靠储物柜、双手抱书本于胸前，男生一手撑在柜门上俯身靠近她；第2帧(ep1_s4_10.91.jpg)可见女生仰头看向男生，男生低头注视女生；第3帧(ep1_s4_11.517.jpg)可见两人贴近站立、男生手臂抬起撑在柜上；第4帧(ep1_s4_12.124.jpg)可见女生背贴柜面、男生俯身贴近对视；第5帧(ep1_s4_12.731.jpg)可见男生撑柜俯身、女生持书仰视男生。</dd>
+<dt>情绪</dt><dd>[&quot;专注&quot;, &quot;讶异&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;玳瑁纹眼镜&quot;, &quot;棕色针织毛衣&quot;, &quot;单肩包&quot;, &quot;书本&quot;, &quot;深蓝冰球服&quot;, &quot;储物柜&quot;]</dd>
+<dt>景别</dt><dd>中景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;A VERTICAL DRAMA SERIES / He bet he could make her fall in love. He never expected to fall first. / THE HOCKEY CAPTAIN&#x27;S Bet&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP3-S4 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP3-S4-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP3-S4-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP3-S4-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP3-S4-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP3-S4-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP3-S4-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP3-S4-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP3-S4-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP3-S4-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP3-S4-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<p><a href="#top">返回页首</a></p></section>
+<section id="EP4"><h2>EP4 · 4 卡</h2>
+<p>任务 #7 第 1 集 · video_id 1 · <a href="../../../.local/share/dramatear/videos/3cb67a41b72f43f49b679b930c726e85.mp4">整段原视频</a> · <a href="../../../.local/share/dramatear/work/1/cards/l1.json">原卡 JSON</a></p>
+<h3 id="EP4-anchors">角色锚点</h3><div class="gallery anchors">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s2_3.95.jpg" aria-label="放大 角色A 锚点 ep1_s2_3.95.jpg"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s2_3.95.jpg" loading="lazy" alt="角色A 锚点 ep1_s2_3.95.jpg"></a><figcaption>角色A · ep1_s2_3.95.jpg · 年轻女性，鹅蛋脸型，深棕色中分长波浪卷发垂至胸口，眉形浓密微弯，棕色杏眼、睫毛纤长，鼻梁挺直，唇形饱满，肤色白皙，身形苗条；常穿深灰色宽松连帽卫衣</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s1_0.3.jpg" aria-label="放大 角色B 锚点 ep1_s1_0.3.jpg"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s1_0.3.jpg" loading="lazy" alt="角色B 锚点 ep1_s1_0.3.jpg"></a><figcaption>角色B · ep1_s1_0.3.jpg · 年轻男性，瘦长脸型，深棕色蓬松微卷短发、额前碎发，浓眉，眼窝略深，鼻梁高挺，下颌线清晰，肤色白皙，身形高瘦、肩宽臂长；常穿黑色短袖T恤</figcaption></figure>
+<p class="muted">角色C · 本集无锚点</p>
+</div>
+<article id="EP4-S1"><h3>EP4-S1 · 0.000–3.000 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP4-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/3cb67a41b72f43f49b679b930c726e85.mp4#t=0.000,3.000">打开原视频片段</a></p>
+<p>相关待判　<a href="#issue-13">#13 角色 B 瞳色</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/3cb67a41b72f43f49b679b930c726e85.mp4#t=0.000,3.000" data-start="0.000" data-end="3.000"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s1_0.3.jpg" aria-label="放大 EP4-S1 第 1 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s1_0.3.jpg" loading="lazy" alt="EP4-S1 第 1 帧"></a><figcaption>第 1 帧 · 0.3 秒 · ep1_s1_0.3.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s1_0.9.jpg" aria-label="放大 EP4-S1 第 2 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s1_0.9.jpg" loading="lazy" alt="EP4-S1 第 2 帧"></a><figcaption>第 2 帧 · 0.9 秒 · ep1_s1_0.9.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s1_1.5.jpg" aria-label="放大 EP4-S1 第 3 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s1_1.5.jpg" loading="lazy" alt="EP4-S1 第 3 帧"></a><figcaption>第 3 帧 · 1.5 秒 · ep1_s1_1.5.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s1_2.1.jpg" aria-label="放大 EP4-S1 第 4 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s1_2.1.jpg" loading="lazy" alt="EP4-S1 第 4 帧"></a><figcaption>第 4 帧 · 2.1 秒 · ep1_s1_2.1.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s1_2.7.jpg" aria-label="放大 EP4-S1 第 5 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s1_2.7.jpg" loading="lazy" alt="EP4-S1 第 5 帧"></a><figcaption>第 5 帧 · 2.7 秒 · ep1_s1_2.7.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色A&quot;, &quot;角色B&quot;]</dd>
+<dt>地点</dt><dd>住宅厨房岛台前</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s1_0.3.jpg)可见男性站于岛台内侧，左手撑在台面上，低头看向对面的女性，嘴角上扬；女性背对镜头面向男性，右手贴在男性腰侧。第2帧(ep1_s1_0.9.jpg)可见男性头部低垂、视线朝下、面带笑容，左手撑于台面；女性背对镜头，右手贴在男性腰侧。第3帧(ep1_s1_1.5.jpg)可见男性头部微侧、低头含笑看向女性；女性右手贴在其腰侧。第4帧(ep1_s1_2.1.jpg)可见男性头部垂低、眼睑低垂看向下方；女性右手贴在其腰侧，男性左手撑在台面上。第5帧(ep1_s1_2.7.jpg)可见男性低头看向女性、嘴角带笑；女性右手贴在其腰侧。</dd>
+<dt>情绪</dt><dd>[&quot;微笑&quot;, &quot;亲昵&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;黑色短袖T恤&quot;, &quot;灰色连帽卫衣&quot;, &quot;木质果盘&quot;, &quot;水果&quot;, &quot;玻璃杯&quot;, &quot;深红色饮品&quot;, &quot;金色吊灯&quot;]</dd>
+<dt>景别</dt><dd>中景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP4-S1 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP4-S1-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP4-S1-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP4-S1-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP4-S1-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP4-S1-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP4-S1-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP4-S1-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP4-S1-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP4-S1-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP4-S1-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP4-S2"><h3>EP4-S2 · 3.000–6.167 秒</h3>
+<p><span class="tag flag">原 review=true</span> · <a href="#EP4-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/3cb67a41b72f43f49b679b930c726e85.mp4#t=3.000,6.167">打开原视频片段</a></p>
+<p>相关待判　<a href="#issue-10">#10 右前景角色 B</a> · <a href="#issue-11">#11 景别口径</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/3cb67a41b72f43f49b679b930c726e85.mp4#t=3.000,6.167" data-start="3.000" data-end="6.167"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s2_3.317.jpg" aria-label="放大 EP4-S2 第 1 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s2_3.317.jpg" loading="lazy" alt="EP4-S2 第 1 帧"></a><figcaption>第 1 帧 · 3.317 秒 · ep1_s2_3.317.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s2_3.95.jpg" aria-label="放大 EP4-S2 第 2 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s2_3.95.jpg" loading="lazy" alt="EP4-S2 第 2 帧"></a><figcaption>第 2 帧 · 3.95 秒 · ep1_s2_3.95.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s2_4.583.jpg" aria-label="放大 EP4-S2 第 3 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s2_4.583.jpg" loading="lazy" alt="EP4-S2 第 3 帧"></a><figcaption>第 3 帧 · 4.583 秒 · ep1_s2_4.583.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s2_5.217.jpg" aria-label="放大 EP4-S2 第 4 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s2_5.217.jpg" loading="lazy" alt="EP4-S2 第 4 帧"></a><figcaption>第 4 帧 · 5.217 秒 · ep1_s2_5.217.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s2_5.85.jpg" aria-label="放大 EP4-S2 第 5 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s2_5.85.jpg" loading="lazy" alt="EP4-S2 第 5 帧"></a><figcaption>第 5 帧 · 5.85 秒 · ep1_s2_5.85.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色A&quot;, &quot;未知角色&quot;]</dd>
+<dt>地点</dt><dd>室内</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s2_3.317.jpg)可见角色A头部微仰、目光投向画面右侧前景处的深发色男子，嘴角带浅笑；第2帧(ep1_s2_3.95.jpg)可见角色A仍抬眼注视该男子，双唇放松，耳部可见小耳饰；第3帧(ep1_s2_4.583.jpg)可见角色A笑容明显、面颊上抬，视线仍向上看向男子；第4帧(ep1_s2_5.217.jpg)可见角色A双唇收圆前撅，呈说话口型；第5帧(ep1_s2_5.85.jpg)可见角色A恢复微笑，目光仍投向男子。</dd>
+<dt>情绪</dt><dd>[&quot;开心&quot;, &quot;温柔&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;深色上衣&quot;, &quot;耳饰&quot;]</dd>
+<dt>景别</dt><dd>近景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP4-S2 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP4-S2-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP4-S2-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP4-S2-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP4-S2-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP4-S2-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP4-S2-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP4-S2-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP4-S2-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP4-S2-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP4-S2-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP4-S3"><h3>EP4-S3 · 6.167–9.500 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP4-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/3cb67a41b72f43f49b679b930c726e85.mp4#t=6.167,9.500">打开原视频片段</a></p>
+<p>相关待判　<a href="#issue-12">#12 双手扶腰</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/3cb67a41b72f43f49b679b930c726e85.mp4#t=6.167,9.500" data-start="6.167" data-end="9.500"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s3_6.5.jpg" aria-label="放大 EP4-S3 第 1 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s3_6.5.jpg" loading="lazy" alt="EP4-S3 第 1 帧"></a><figcaption>第 1 帧 · 6.5 秒 · ep1_s3_6.5.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s3_7.167.jpg" aria-label="放大 EP4-S3 第 2 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s3_7.167.jpg" loading="lazy" alt="EP4-S3 第 2 帧"></a><figcaption>第 2 帧 · 7.167 秒 · ep1_s3_7.167.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s3_7.833.jpg" aria-label="放大 EP4-S3 第 3 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s3_7.833.jpg" loading="lazy" alt="EP4-S3 第 3 帧"></a><figcaption>第 3 帧 · 7.833 秒 · ep1_s3_7.833.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s3_8.5.jpg" aria-label="放大 EP4-S3 第 4 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s3_8.5.jpg" loading="lazy" alt="EP4-S3 第 4 帧"></a><figcaption>第 4 帧 · 8.5 秒 · ep1_s3_8.5.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s3_9.167.jpg" aria-label="放大 EP4-S3 第 5 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s3_9.167.jpg" loading="lazy" alt="EP4-S3 第 5 帧"></a><figcaption>第 5 帧 · 9.167 秒 · ep1_s3_9.167.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色A&quot;, &quot;角色B&quot;]</dd>
+<dt>地点</dt><dd>厨房</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s3_6.5.jpg)可见：女生与男生面对面近距离站立，女生双手扶在男生腰腹处，男生一手撑在台面边缘并低头看她；第2帧(ep1_s3_7.167.jpg)可见：女生转头看向画面左侧、嘴微张，男生低头看她，一手撑在台面边缘；第3帧(ep1_s3_7.833.jpg)可见：女生侧头望向画面左侧远处，两人贴近站立，男生低头朝向她；第4帧(ep1_s3_8.5.jpg)可见：女生上身贴近男生、闭眼仰脸靠近其胸前，男生低头看她；第5帧(ep1_s3_9.167.jpg)可见：女生仰头望向男生，两人近距离对视，男生一手撑在台面边缘</dd>
+<dt>情绪</dt><dd>[&quot;亲密&quot;, &quot;温柔&quot;, &quot;放松&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;灰色连帽卫衣&quot;, &quot;黑色短袖T恤&quot;, &quot;玻璃杯&quot;, &quot;红色饮品&quot;, &quot;白色毛巾&quot;, &quot;花瓶&quot;]</dd>
+<dt>景别</dt><dd>中景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP4-S3 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP4-S3-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP4-S3-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP4-S3-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP4-S3-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP4-S3-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP4-S3-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP4-S3-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP4-S3-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP4-S3-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP4-S3-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<article id="EP4-S4"><h3>EP4-S4 · 9.500–12.052 秒</h3>
+<p><span class="tag">原 review=false</span> · <a href="#EP4-anchors">角色锚点</a> · <a href="../../../.local/share/dramatear/videos/3cb67a41b72f43f49b679b930c726e85.mp4#t=9.500,12.052">打开原视频片段</a></p>
+<details class="clip"><summary>在本页播放原视频片段</summary><video controls playsinline preload="none" data-src="../../../.local/share/dramatear/videos/3cb67a41b72f43f49b679b930c726e85.mp4#t=9.500,12.052" data-start="9.500" data-end="12.052"></video></details>
+<h4>原始证据帧</h4><div class="gallery">
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s4_9.755.jpg" aria-label="放大 EP4-S4 第 1 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s4_9.755.jpg" loading="lazy" alt="EP4-S4 第 1 帧"></a><figcaption>第 1 帧 · 9.755 秒 · ep1_s4_9.755.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s4_10.266.jpg" aria-label="放大 EP4-S4 第 2 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s4_10.266.jpg" loading="lazy" alt="EP4-S4 第 2 帧"></a><figcaption>第 2 帧 · 10.266 秒 · ep1_s4_10.266.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s4_10.776.jpg" aria-label="放大 EP4-S4 第 3 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s4_10.776.jpg" loading="lazy" alt="EP4-S4 第 3 帧"></a><figcaption>第 3 帧 · 10.776 秒 · ep1_s4_10.776.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s4_11.286.jpg" aria-label="放大 EP4-S4 第 4 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s4_11.286.jpg" loading="lazy" alt="EP4-S4 第 4 帧"></a><figcaption>第 4 帧 · 11.286 秒 · ep1_s4_11.286.jpg</figcaption></figure>
+<figure><a class="zoom" href="../../../.local/share/dramatear/work/1/frames/ep1_s4_11.797.jpg" aria-label="放大 EP4-S4 第 5 帧"><img src="../../../.local/share/dramatear/work/1/frames/ep1_s4_11.797.jpg" loading="lazy" alt="EP4-S4 第 5 帧"></a><figcaption>第 5 帧 · 11.797 秒 · ep1_s4_11.797.jpg</figcaption></figure>
+</div><details open><summary>L1 原卡七字段</summary><dl>
+<dt>人物</dt><dd>[&quot;角色A&quot;, &quot;角色B&quot;]</dd>
+<dt>地点</dt><dd>室内居家环境，米色墙面背景，暖色灯光</dd>
+<dt>可见动作</dt><dd>第1帧(ep1_s4_9.755.jpg)可见：角色A与角色B面对面近距离站立，女性仰头看向男性，男性低头看向女性并微笑，两人脸部相距极近；第2帧(ep1_s4_10.266.jpg)可见：两人脸部距离更贴近，男性低头含笑注视女性，女性仰头注视男性；第3帧(ep1_s4_10.776.jpg)可见：两人鼻尖几乎相触，男性嘴唇微张带笑，女性呈侧脸朝向男性；第4帧(ep1_s4_11.286.jpg)可见：两人脸部几乎贴在一起，男性眼睑低垂含笑，女性仰头闭眼；第5帧(ep1_s4_11.797.jpg)可见：两人嘴唇相触正在接吻</dd>
+<dt>情绪</dt><dd>[&quot;亲密&quot;, &quot;温柔&quot;, &quot;微笑&quot;]</dd>
+<dt>服装道具</dt><dd>[&quot;灰色连帽卫衣&quot;, &quot;黑色短袖T恤&quot;]</dd>
+<dt>景别</dt><dd>近景</dd>
+<dt>画面文字</dt><dd>{&quot;burned_subtitle&quot;: &quot;&quot;, &quot;ui_overlay&quot;: &quot;&quot;, &quot;conflict_with_dialog&quot;: false}</dd>
+</dl></details>
+<fieldset><legend>EP4-S4 人工终审</legend>
+<details><summary>帧事实字段裁决</summary>
+<label>人物 <select id="EP4-S4-fact-1" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>地点 <select id="EP4-S4-fact-2" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>可见动作 <select id="EP4-S4-fact-3" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>情绪 <select id="EP4-S4-fact-4" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>服装道具 <select id="EP4-S4-fact-5" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>景别 <select id="EP4-S4-fact-6" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>画面文字 <select id="EP4-S4-fact-7" data-kind="fact"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+</details><label>角色一致性 <select id="EP4-S4-identity" data-kind="identity"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>人工裁决 <select id="EP4-S4-status" data-kind="card"><option value="">待判</option><option>通过</option><option>需更正</option><option>证据不足</option></select></label>
+<label>裁决依据与更正值 <textarea id="EP4-S4-note" placeholder="记录画面、帧序号或视频时间"></textarea></label>
+</fieldset></article>
+<p><a href="#top">返回页首</a></p></section>
+</main>
+<dialog id="lightbox" aria-label="原图">
+<form method="dialog"><button>关闭</button></form>
+<img alt="">
+</dialog>
+<script>
+const inputs = [...document.querySelectorAll('input[id], textarea[id], select[id]')];
+const storageKey = 'dramatear-s8-task-7-report-1-review';
+const statusText = document.querySelector('#save-status');
+function updateCounts() {
+  for (const [kind, total] of [['fact', 133], ['identity', 19]]) {
+    const controls = inputs.filter(input => input.dataset.kind === kind);
+    const errors = controls.filter(input => input.value === '需更正').length;
+    const reviewed = controls.filter(input => input.value).length;
+    document.querySelector('#' + kind + '-count').textContent = errors + ' / ' + total;
+    document.querySelector('#' + kind + '-reviewed').textContent = reviewed + ' / ' + total;
+  }
+  for (const [kind, total] of [['card', 19], ['item', 13]]) {
+    const reviewed = inputs.filter(input => input.dataset.kind === kind && input.value).length;
+    document.querySelector('#' + kind + '-count').textContent = reviewed + ' / ' + total;
+  }
+}
+function storageUnavailable() {
+  statusText.textContent = '浏览器限制本地保存。关闭前请打印裁决。';
+}
+try {
+  const values = JSON.parse(localStorage.getItem(storageKey) || '{}');
+  for (const input of inputs) input.value = values[input.id] || '';
+} catch {
+  storageUnavailable();
+}
+updateCounts();
+function save() {
+  updateCounts();
+  try {
+    const values = Object.fromEntries(inputs.map(input => [input.id, input.value]));
+    localStorage.setItem(storageKey, JSON.stringify(values));
+  } catch {
+    storageUnavailable();
+  }
+}
+for (const input of inputs) input.addEventListener('input', save);
+const lightbox = document.querySelector('#lightbox');
+const enlarged = lightbox.querySelector('img');
+for (const link of document.querySelectorAll('.zoom')) {
+  link.addEventListener('click', event => {
+    if (!lightbox.showModal || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    enlarged.src = link.href;
+    enlarged.alt = link.getAttribute('aria-label');
+    lightbox.showModal();
+  });
+}
+for (const panel of document.querySelectorAll('.clip')) {
+  const player = panel.querySelector('video');
+  panel.addEventListener('toggle', () => {
+    if (panel.open && !player.hasAttribute('src')) player.src = player.dataset.src;
+    if (!panel.open) player.pause();
+  });
+  player.addEventListener('loadedmetadata', () => {
+    player.currentTime = Number(player.dataset.start);
+  });
+  player.addEventListener('play', () => {
+    if (player.currentTime < Number(player.dataset.start) || player.currentTime >= Number(player.dataset.end)) {
+      player.currentTime = Number(player.dataset.start);
+    }
+  });
+  player.addEventListener('timeupdate', () => {
+    const end = Number(player.dataset.end);
+    if (player.currentTime >= end && !player.paused) {
+      player.pause();
+      player.currentTime = end;
+    }
+  });
+}
+</script>
+</body>
+</html>

@@ -159,8 +159,13 @@ export function useProjectVideoIndex() {
   });
 
   const assignedIds = new Set<number>();
+  const projectByVideoId = new Map<number, number>();
   for (const query of detailQueries) {
-    for (const video of query.data?.videos ?? []) assignedIds.add(video.id);
+    if (!query.data) continue;
+    for (const video of query.data.videos) {
+      assignedIds.add(video.id);
+      projectByVideoId.set(video.id, query.data.id);
+    }
   }
 
   const detailError =
@@ -168,6 +173,7 @@ export function useProjectVideoIndex() {
 
   return {
     assignedIds,
+    projectByVideoId,
     isPending:
       projectsQuery.isPending ||
       detailQueries.some((query) => query.isPending),

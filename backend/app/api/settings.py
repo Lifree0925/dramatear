@@ -3,10 +3,13 @@
 GET 永不返回 API Key 明文，只返回 has_api_key；PUT 中 Key 留空表示沿用旧值。
 """
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.core.config import bootstrap_dir, settings
 from app.core.database import get_db
+from app.core.storage import schedule_storage, storage_state
 from app.models.settings import ModelSettings
 from app.schemas.settings import (
     EndpointIn,
@@ -74,6 +77,7 @@ def _to_out(row: ModelSettings) -> ModelSettingsOut:
         ),
         asr=_endpoint_out(row.asr_base_url, row.asr_api_key, row.asr_model_name),
         layer_overrides=layers,
+        anchor_review=bool(row.anchor_review),
         updated_at=row.updated_at,
     )
 
@@ -101,7 +105,24 @@ def put_model_settings(
         row.asr_api_key = payload.asr.api_key
 
     row.layer_overrides = _merge_layers(existing_layers, payload.layer_overrides)
+    row.anchor_review = bool(payload.anchor_review)
 
     db.commit()
     db.refresh(row)
     return _to_out(row)
+
+class StorageLocationIn(BaseModel):
+    path: str
+
+
+@router.get("/storage")
+def get_storage_location() -> dict:
+    return storage_state(bootstrap_dir)
+
+
+@router.put("/storage")
+def put_storage_location(payload: StorageLocationIn) -> dict:
+    try:
+        return schedule_storage(bootstrap_dir, settings.data_dir, payload.path)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc

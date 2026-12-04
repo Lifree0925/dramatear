@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
@@ -30,9 +31,16 @@ L1_SYSTEM = f"""你是 DramaTear 的 L1 画面观察员，只负责回答「画�
 - 只写帧上实际可见的内容；两帧之间的动作过程没有被拍到，禁止补写连续动作、因果或心理活动。
 - 只做观察，不做评价、归纳、推测；禁止出现节拍、钩子、反转、引擎、集功能、情绪债等叙事分析词。
 - shot_type 只能取：近景、中景、过肩、对切。
-- physical_action 只描述静态帧可推断的动作与站位关系。
+- physical_action 只描述静态帧可推断的动作与站位关系。多帧观察时逐帧归因，多帧观察必须逐帧写「第1帧(帧名)可见…；第2帧(帧名)可见…」，每帧的动作描述只能来自该帧本身；禁止「前两帧」「后三帧」等聚合表述，不要把某一帧的观察泛化为全部帧（如「多帧中」）。
+- 第一帧（时间最早的帧）的描述必须与该帧实际内容一致，不要与参照图混淆。
 - on_screen_text.burned_subtitle 记录画面烧录字幕原文；ui_overlay 记录平台 UI 文字；画面文字与台词矛盾时 conflict_with_dialog=true。
-- 角色无法确认时 who 写「未知角色」并 review=true；禁止编造角色姓名。
+- 角色锚点库：输入提供锚点库时，画面人物必须优先用锚点库中的角色键命名（如「角色A」）；锚点库中的描述与帧中人物特征匹配时，who 直接写角色键，不要新起描述性称呼。
+- who 只能列出本场景帧中实际出现的人物；参照图中出现但本场景未出现的人物不得写入 who。
+- 锚点不匹配：与锚点库中任何角色都无法确认匹配的人物，who 写「未知角色」并 review=true，禁止起新称呼。
+- 换装不改 char_key：同一角色换装（服装颜色/款式变化，含球衣、运动服、制服、正装等整身更换）时仍用原 char_key，以面部特征、发型、身形匹配优先；仅凭服装变化不得改判新角色或「未知角色」；锚点人物的面部/发型/身形与帧中人物一致时，即使服装完全不同也必须写原角色键。
+- review 触发规则：角色身份不确定、或与锚点库无法匹配、或服装显著变化导致无法确认同一人时，review=true。
+- 参照图规则：角色参照图取自首集画面，仅用于识别身份，不是本场景内容；禁止把参照图中的动作、位置、道具写入场景卡。
+- 无锚点库时角色无法确认才写「未知角色」并 review=true；禁止编造角色姓名。
 - evidence 必须使用输入场景的 scene_id、时间范围与帧文件名原值；frames 只能引用本次输入帧，不得虚构。
 
 {HARD_RULES}
@@ -40,9 +48,20 @@ L1_SYSTEM = f"""你是 DramaTear 的 L1 画面观察员，只负责回答「画�
 只输出一个 JSON 对象，字段为：scene_id, who, location, physical_action, emotion, wardrobe_props, shot_type, on_screen_text{{burned_subtitle, ui_overlay, conflict_with_dialog}}, review, evidence{{ep, t, frames}}。不要输出 Markdown 或任何解释文字。
 
 数组字段硬性要求（违反即无效）：
-- who、emotion、wardrobe_props 必须是 JSON 字符串数组，每个元素是 2–8 字的简短词组，禁止输出描述性长句。示例：who ["长发女生","棒球服男生"]、emotion ["平静","紧张"]、wardrobe_props ["眼镜","棕色毛衣","双肩包"]。
+- who、emotion、wardrobe_props 必须是 JSON 字符串数组，每个元素是 2–8 字的简短词组，禁止输出描述性长句。示例：有锚点库时 who ["角色A","角色B"]，无锚点库时 who ["长发女生","棒球服男生"]；emotion ["平静","紧张"]、wardrobe_props ["眼镜","棕色毛衣","双肩包"]。
 - evidence.t 是 [起秒, 止秒] 数字数组；evidence.frames 是输入帧文件名组成的数组，无帧时为空数组 []。
 - 所有字符串字段在「无内容」时输出空字符串 ""，禁止输出 null。"""
+
+ANCHOR_SYSTEM = """你是 DramaTear 的角色锚点提取员，只负责从输入帧中识别可跨场景复用的主要角色。
+
+## 职责边界
+- 只提取帧中反复出现或位于前景的主要角色，最多 4 名；背景路人、一次性人物不要列。
+- 优先描述面部特征（脸型、眉、眼、发色与发型）与身形；服装只作为辅助区分，不要只写服装。禁止写动作、情绪、剧情或人物关系。
+- 禁止编造人物、姓名或帧中不存在的特征；无法确认主要角色时返回空数组 []。
+- ref_frame 必须是输入帧文件名原值，不能虚构；选该角色正脸最清晰的帧，不同角色尽量使用不同帧。
+
+## 输出格式
+只输出一个 JSON 数组，元素字段为 char_key、desc、ref_frame；char_key 固定取「角色A」「角色B」「角色C」「角色D」，按重要程度排序。不要输出 Markdown 或任何解释文字。"""
 
 L2_SYSTEM = f"""你是 DramaTear 的 L2 集卡分析员。输入是本集场景卡（或降级后的台词时间轴）与集元数据。
 
@@ -72,6 +91,8 @@ L3_SYSTEM = f"""你是 DramaTear 的 L3 弧卡分析员。输入是一批 L2 集
 - 反派加码序列与胜场节奏表只写输入中有证据的事件；victory_rhythm.type 只能取 小胜 / 中胜 / 大胜。
 - 单集样本：债账本与信息差账本照常输出；villain_escalations 与 victory_rhythm 没有跨集证据时输出空数组，禁止脑补后续集数。
 - 只使用输入集号与时间戳，引用必须可回溯；不得修改 L2 集卡的事实。
+- 角色称呼：债务对象、见证人、信息差主体与加码事件涉及的人物，一律使用输入提供的角色键集合中的名称（如「角色A」）；禁止使用「男生」「女生」「男主」「女主」等泛称或新起描述性称呼，集合外人物写「未知角色」；输入集卡使用别名时沿用该别名。
+- 输出规模约束：debts 最多 5 笔、info_gaps 最多 5 条，每条 content 不超过 120 字；只保留贯穿多集或有后续影响的关键条目，一次性细节不立债。
 
 {HARD_RULES}
 ## 输出格式
@@ -80,6 +101,7 @@ L3_SYSTEM = f"""你是 DramaTear 的 L3 弧卡分析员。输入是一批 L2 集
 数组字段硬性要求（违反即无效）：
 - debts、info_gaps、villain_escalations、victory_rhythm 都是 JSON 对象数组，无跨集证据时输出空数组 []，禁止把多条内容拼成一个字符串。
 - witnesses 是字符串数组；escalations 是对象数组。
+- 人物称呼（违反即无效）：debts.content、witnesses、info_gaps.who_knows_what、villain_escalations.content 中出现的人物只能使用输入角色键集合中的名称；禁止「男生」「女生」「男主」「女主」等泛称。
 - established_at 与 when 是 {{ep: 整数, t: 秒数}} 对象。"""
 
 L4_SYSTEM = f"""你是 DramaTear 的 L4 全剧卡分析员。输入是 L3 弧卡、L2 集卡与数据卡（若有）。
@@ -89,6 +111,7 @@ L4_SYSTEM = f"""你是 DramaTear 的 L4 全剧卡分析员。输入是 L3 弧卡
 - hook_analysis.per_episode 必须与输入 L2 集卡中的 ending_hook 分类和强度一致；intensity_curve_note 描述悬念强度曲线与高潮兑现节奏。
 - hook_distribution 必须包含六分类全部键（{' / '.join(HOOK_CATEGORIES)}），计数为非负整数，并与 per_episode 统计一致。
 - borrow_checklist 为借鉴清单 10 问，q_no 取 1–10，第 9 问固定为「集末钩子怎么留」；每问答案必须带 evidence 引用。单集样本（partial=true）只回答最有价值的 3–5 问，每问答案不超过 100 字，不得臆造多集信息。
+- 人物称呼：借鉴清单与引擎判断中的人物，一律使用输入提供的角色键集合中的名称（如「角色A」）；禁止使用「男生」「女生」「男主」「女主」等泛称或新起描述性称呼，集合外人物写「未知角色」；输入集卡使用别名时沿用该别名。
 - 单集样本：partial=true，hook_distribution_note 固定为「{SINGLE_EPISODE_NOTE}」，报告中注明钩子分布只代表单集。
 
 {HARD_RULES}
@@ -98,7 +121,8 @@ L4_SYSTEM = f"""你是 DramaTear 的 L4 全剧卡分析员。输入是 L3 弧卡
 数组字段硬性要求（违反即无效）：
 - engines 是 JSON 对象数组，每个元素 {{engine: 引擎名, evidence_eps: [集号整数数组]}}；没有匹配引擎时输出空数组 []。
 - hook_analysis.per_episode 是对象数组；hook_distribution 是六分类键的 JSON 对象（不是数组）。
-- borrow_checklist 是对象数组，每个元素含 q_no（整数）、question、answer、evidence；evidence 必须是 JSON 对象 {{ep: 整数, t: [起秒, 止秒], frames: [...]}}，禁止输出字符串或纯文字描述。"""
+- borrow_checklist 是对象数组，每个元素含 q_no（整数）、question、answer、evidence；evidence 必须是 JSON 对象 {{ep: 整数, t: [起秒, 止秒], frames: [...]}}，禁止输出字符串或纯文字描述。
+- 人物称呼（违反即无效）：borrow_checklist 的 question / answer 中出现的人物只能使用输入角色键集合中的名称；禁止「男生」「女生」「男主」「女主」等泛称。"""
 
 
 def _as_jsonable(value: Any) -> Any:
@@ -121,6 +145,152 @@ def _subtitle_source(episode: dict) -> str | None:
     return None
 
 
+MAX_ANCHOR_IMAGES = 3
+
+
+def _anchor_item(anchor: Any) -> tuple[str, str, str] | None:
+    """收敛锚点条目；缓存的脏数据不应把 L1 消息拼坏。"""
+
+    if not isinstance(anchor, dict):
+        return None
+    char_key = str(anchor.get("char_key") or "").strip()
+    desc = str(anchor.get("desc") or "").strip()
+    ref_frame = Path(str(anchor.get("ref_frame") or "")).name
+    if not char_key or not desc:
+        return None
+    return char_key, desc, ref_frame
+
+
+KnownFrame = tuple[str, str] | None
+
+
+def _known_character_items(
+    known_characters: list[Any] | None,
+) -> list[tuple[str, str, KnownFrame]]:
+    """收敛已知角色条目；build_anchors 传带图元组，旧调用方仍可传纯文本 dict。"""
+
+    items: list[tuple[str, str, KnownFrame]] = []
+    for item in known_characters or []:
+        frame: KnownFrame = None
+        if isinstance(item, dict):
+            char_key = str(item.get("char_key") or "").strip()
+            desc = str(item.get("desc") or "").strip()
+        elif isinstance(item, (tuple, list)) and len(item) >= 2:
+            char_key = str(item[0] or "").strip()
+            desc = str(item[1] or "").strip()
+            if (
+                len(item) >= 3
+                and isinstance(item[2], (tuple, list))
+                and len(item[2]) >= 2
+            ):
+                filename = str(item[2][0] or "").strip()
+                data_url = str(item[2][1] or "").strip()
+                if filename and data_url:
+                    frame = (filename, data_url)
+        else:
+            continue
+        if char_key and desc:
+            items.append((char_key, desc, frame))
+    return items
+
+
+def _known_character_block(items: list[tuple[str, str, KnownFrame]]) -> str:
+    """项目注册表已有的角色，用于跨集复用同一 char_key。"""
+
+    if not items:
+        return ""
+    lines = []
+    for char_key, desc, frame in items:
+        frame_note = "（参照图见下）" if frame else ""
+        lines.append(f"- 已知角色 {char_key} = {desc}{frame_note}")
+    return (
+        "项目已知角色（跨集认人优先复用下列 char_key）：\n"
+        + "\n".join(lines)
+        + "\n匹配已知角色时以面部、发型、体型为准；服装换装不作为换人依据。\n"
+        "已知角色的参照图仅用于身份识别；本场景中面部/发型/体型与参照图一致的人物"
+        "（即使换装/穿制服）必须沿用该已知 char_key；"
+        "禁止把已知角色分配给不相符的人物（宁可新建键）。\n"
+        "优先复用已知 char_key（同一人物必须沿用原键），仅新人物使用新键；"
+        "不得把新人物映射到已确认属于其他人物的键。\n"
+        "参照图不是本集输入帧：ref_frame 只能从本集输入帧文件名中选择，"
+        "禁止填写参照图文件名。\n"
+    )
+
+
+def build_anchor_messages(
+    frames: list[tuple[str, str]],
+    ep: int,
+    *,
+    known_characters: list[Any] | None = None,
+) -> list[dict]:
+    """组装锚点提取消息；frames 为 (文件名, data URL)，取自首场景。
+
+    known_characters 支持带图条目 (char_key, desc, (文件名, data URL))：
+    参照图放在输入帧之前并单独标注，既给模型换装消歧依据，又避免模型把
+    参照图当成本集输入帧、把参照帧名写进 ref_frame。
+    """
+
+    known_items = _known_character_items(known_characters)
+    frame_lines = "\n".join(f"- {name}" for name, _url in frames) or "（无可用帧）"
+    head_parts = [f"集号：{ep}"]
+    known_block = _known_character_block(known_items)
+    if known_block:
+        head_parts.append(known_block.rstrip())
+    head_parts.append(
+        "任务：从本集输入帧中提取 1–4 名主要角色，为每名角色输出一条锚点。\n"
+        "char_key 固定用「角色A」「角色B」「角色C」「角色D」；"
+        "desc 优先写面部特征（脸型/眉/眼/发色发型）与身形，服装只作辅助，不要只写服装；"
+        "ref_frame 选该角色正脸最清晰的一张输入帧文件名。\n"
+        "无法确认主要角色时输出空数组 []，不要编造。\n\n"
+        "只输出 JSON 数组，元素字段为 char_key, desc, ref_frame；不要 Markdown 或解释文字。"
+    )
+    content: list[dict] = [{"type": "text", "text": "\n\n".join(head_parts)}]
+    for char_key, desc, frame in known_items:
+        if frame is None:
+            continue
+        filename, data_url = frame
+        content.append(
+            {
+                "type": "text",
+                "text": (
+                    f"参照图：已知角色 {char_key} = {desc}"
+                    f"（文件 {filename}，不是本集输入帧）"
+                ),
+            }
+        )
+        content.append({"type": "image_url", "image_url": {"url": data_url}})
+    content.append(
+        {
+            "type": "text",
+            "text": (
+                f"本集输入帧（共 {len(frames)} 张，ref_frame 必须原样使用下列帧名）：\n"
+                f"{frame_lines}"
+            ),
+        }
+    )
+    for name, data_url in frames:
+        content.append({"type": "text", "text": f"帧文件名：{name}"})
+        content.append({"type": "image_url", "image_url": {"url": data_url}})
+    return [
+        {"role": "system", "content": ANCHOR_SYSTEM},
+        {"role": "user", "content": content},
+    ]
+
+
+def _anchor_text_block(items: list[tuple[str, str, str]]) -> str:
+    """纯文本锚点段；参照图不可用时仍需保留身份信息。"""
+
+    lines = []
+    for char_key, desc, ref_frame in items:
+        ref_note = f"（参照帧：{ref_frame}）" if ref_frame else ""
+        lines.append(f"- {char_key} = {desc}{ref_note}")
+    return (
+        "角色锚点库（跨场景认人优先使用下列角色键；与描述匹配的 who 直接写角色键，"
+        "不要新起描述性称呼；无法匹配的人物写「未知角色」并 review=true）：\n"
+        + "\n".join(lines)
+    )
+
+
 def build_l1_messages(
     scene: dict,
     frames: list[tuple[str, str]],
@@ -128,8 +298,15 @@ def build_l1_messages(
     ep: int,
     subtitle_source: str | None = None,
     asr_pending_review: bool = False,
+    anchors: list[dict] | None = None,
+    anchor_frames: list[tuple[str, str]] | None = None,
 ) -> list[dict]:
-    """组装 L1 单场景消息；frames 为 (文件名, data URL) 列表。"""
+    """组装 L1 单场景消息；frames 为 (文件名, data URL) 列表。
+
+    anchors 非空时：有参照图则单独成一条 user 消息置于场景消息之前，场景
+    消息只含本场景帧；无参照图可用时退化为场景消息内的纯文本锚点。
+    不传锚点时输出与旧版完全一致，保证单集无锚点链路的行为兼容。
+    """
 
     scene_id = str(scene.get("id") or scene.get("scene_id") or "")
     try:
@@ -161,15 +338,60 @@ def build_l1_messages(
         f"evidence.t 必须为 [{start:.3f}, {end:.3f}]；evidence.frames 只能从上述帧名中选。"
     )
 
+    anchor_items = [
+        item for item in (_anchor_item(anchor) for anchor in anchors or []) if item
+    ]
+    # 参照帧若与场景帧混在同一条消息且排在前，模型会把首集宽景当成本场景
+    # 证据（golden set 第二轮 R1/R3）；这里只与能对应上的角色关联并单独成消息。
+    ref_urls = {
+        name: data_url for name, data_url in (anchor_frames or []) if name and data_url
+    }
+    ref_entries: list[tuple[str, str, str, str]] = []
+    text_only_items: list[tuple[str, str, str]] = []
+    used_ref_frames: set[str] = set()
+    for item in anchor_items:
+        data_url = ref_urls.get(item[2])
+        # 同一张参照帧只发一次图；无图或超出封顶的角色回落到纯文本锚点。
+        if (
+            len(ref_entries) < MAX_ANCHOR_IMAGES
+            and data_url
+            and item[2] not in used_ref_frames
+        ):
+            used_ref_frames.add(item[2])
+            ref_entries.append((*item, data_url))
+        else:
+            text_only_items.append(item)
+
     content: list[dict] = [{"type": "text", "text": header}]
+    if text_only_items:
+        content.append({"type": "text", "text": _anchor_text_block(text_only_items)})
     for name, data_url in frames:
         content.append({"type": "text", "text": f"帧文件名：{name}"})
         content.append({"type": "image_url", "image_url": {"url": data_url}})
     content.append({"type": "text", "text": tail})
-    return [
-        {"role": "system", "content": L1_SYSTEM},
-        {"role": "user", "content": content},
-    ]
+
+    messages: list[dict] = [{"role": "system", "content": L1_SYSTEM}]
+    if ref_entries:
+        ref_lines = [
+            f"{char_key} = {desc}（参照帧：{ref_frame}）[参照图]"
+            for char_key, desc, ref_frame, _url in ref_entries
+        ]
+        ref_text = (
+            "以下是角色参照图，取自首集画面，仅用于识别角色身份；"
+            "它们不是本场景的内容，本场景画面在最后一条消息中。"
+            "禁止把参照图中的动作/位置/道具写入场景卡；"
+            "who 只能列出本场景帧中实际出现的人物。\n\n"
+            + "\n".join(ref_lines)
+        )
+        ref_content: list[dict] = [{"type": "text", "text": ref_text}]
+        for char_key, _desc, ref_frame, data_url in ref_entries:
+            ref_content.append(
+                {"type": "text", "text": f"参照图：{char_key}（{ref_frame}）"}
+            )
+            ref_content.append({"type": "image_url", "image_url": {"url": data_url}})
+        messages.append({"role": "user", "content": ref_content})
+    messages.append({"role": "user", "content": content})
+    return messages
 
 
 def build_l2_messages(
@@ -231,7 +453,40 @@ def build_l2_messages(
     ]
 
 
-def build_l3_messages(episode_cards: list[Any], *, partial: bool = False) -> list[dict]:
+def _character_scope_block(
+    character_names: dict[int, list[str]] | None,
+) -> str:
+    """把各集 L1 场景卡的 who 去重后注入 L3/L4。
+
+    L3/L4 输入只有 L2 集卡，集卡摘要里的人物称呼可能退化成「男生/女生」；
+    显式给出角色键集合，才能保证债账本与借鉴清单沿用同一套角色名。
+    """
+
+    rows: list[str] = []
+    for ep, names in sorted((character_names or {}).items()):
+        cleaned: list[str] = []
+        for raw in names or []:
+            name = str(raw).strip()
+            if name and name not in cleaned:
+                cleaned.append(name)
+        if cleaned:
+            rows.append(f"EP{ep}：{'、'.join(cleaned)}")
+    if not rows:
+        return ""
+    return (
+        "角色键集合（来自各集 L1 场景卡 who 去重；债务对象、见证人、信息差主体与"
+        "借鉴清单人物只能使用下列名称；集合外人物写「未知角色」；禁止「男生」"
+        "「女生」「男主」「女主」等泛称或新起描述性称呼）：\n"
+        + "\n".join(rows)
+    )
+
+
+def build_l3_messages(
+    episode_cards: list[Any],
+    *,
+    partial: bool = False,
+    character_names: dict[int, list[str]] | None = None,
+) -> list[dict]:
     """组装 L3 消息；单集样本时显式告知可空字段与禁止脑补。"""
 
     partial_note = (
@@ -240,8 +495,10 @@ def build_l3_messages(episode_cards: list[Any], *, partial: bool = False) -> lis
         if partial
         else "当前为多集样本：账本需覆盖所有可证实的加码与兑现窗口。"
     )
+    scope = _character_scope_block(character_names)
+    scope_block = f"{scope}\n\n" if scope else ""
     user_text = (
-        f"{partial_note}\n\n"
+        f"{scope_block}{partial_note}\n\n"
         f"L2 集卡：\n{_json_block(episode_cards)}\n\n"
         "请输出 ArcCard。每笔债的 established_at 必须来自输入集号与时间戳；"
         "没有证据的加码、反派事件或胜场不要写。"
@@ -258,6 +515,7 @@ def build_l4_messages(
     *,
     data_card: dict | None = None,
     partial: bool = False,
+    character_names: dict[int, list[str]] | None = None,
 ) -> list[dict]:
     """组装 L4 消息；单集样本强制标注 partial 与分布口径说明。"""
 
@@ -268,8 +526,10 @@ def build_l4_messages(
         else "当前为多集样本：钩子分布按全部已分析集数统计。"
     )
     data_block = _json_block(data_card) if data_card else "（无数据卡）"
+    scope = _character_scope_block(character_names)
+    scope_block = f"{scope}\n\n" if scope else ""
     user_text = (
-        f"{partial_note}\n\n"
+        f"{scope_block}{partial_note}\n\n"
         f"L3 弧卡：\n{_json_block(arc_cards)}\n\n"
         f"L2 集卡：\n{_json_block(episode_cards)}\n\n"
         f"数据卡：\n{data_block}\n\n"

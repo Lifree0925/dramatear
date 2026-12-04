@@ -14,23 +14,22 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from app.core.config import settings
+from app.core.config import bootstrap_dir, settings
 
 
-def _data_dir() -> Path:
-    data_dir = Path(settings.data_dir) if settings.data_dir else Path.cwd()
-    data_dir.mkdir(parents=True, exist_ok=True)
-    return data_dir
+def _bootstrap() -> Path:
+    bootstrap_dir.mkdir(parents=True, exist_ok=True)
+    return bootstrap_dir
 
 
 def _guard_file() -> Path:
     """只用于加锁的固定长度文件；持锁期间禁止写入或截断。"""
-    return _data_dir() / "backend.lock.guard"
+    return _bootstrap() / "backend.lock.guard"
 
 
 def _lock_file() -> Path:
     """后端复用元数据文件（不参与文件锁）。"""
-    return _data_dir() / "backend.lock"
+    return _bootstrap() / "backend.lock"
 
 
 def _lock_handle(path: Path):
@@ -53,6 +52,10 @@ def _lock_handle(path: Path):
     except Exception:
         os.close(fd)
         raise
+
+
+def lock_data_directory(path: Path) -> int:
+    return _lock_handle(path.parent / f".{path.name}.dramatear.guard")
 
 
 def _write_metadata(data: dict) -> None:

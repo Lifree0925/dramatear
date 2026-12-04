@@ -2,7 +2,10 @@
 
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.storage import storage_state
 
 
 class Settings(BaseSettings):
@@ -20,6 +23,12 @@ class Settings(BaseSettings):
     auth_token: str = ""
     # sidecar 模式：启动时自动执行数据库迁移
     migrate_on_start: bool = False
+    # L1 场景视觉调用的并发度；GLM 并发限制宽松，4 路实测稳定
+    l1_concurrency: int = 4
+    # 内网 TokDrama 榜单；接口不可达时报告简介回退元数据描述，不阻断渲染
+    ranking_api_base: str = Field(
+        default="http://192.168.110.13:18000", validation_alias="DT_RANKING_API"
+    )
 
     @property
     def database_url(self) -> str:
@@ -27,3 +36,5 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+bootstrap_dir = settings.data_dir.resolve()
+settings.data_dir = Path(storage_state(bootstrap_dir)["active_path"])

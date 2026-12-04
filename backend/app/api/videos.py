@@ -34,7 +34,8 @@ router = APIRouter(tags=["videos"])
 
 logger = logging.getLogger(__name__)
 
-_ACTIVE_TASK_STATUSES = ("pending", "running", "retrying")
+# waiting 也是任务未结束：此时删视频会让 Worker 恢复后找不到关联记录
+_ACTIVE_TASK_STATUSES = ("pending", "running", "retrying", "waiting")
 
 
 class ImportRequest(BaseModel):

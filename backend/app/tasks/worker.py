@@ -17,6 +17,7 @@ from pathlib import Path
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core.config import settings
 from app.core.database import SessionLocal
@@ -31,13 +32,8 @@ from app.pipeline.p2_analyze.analyze_project import (
     load_project_videos,
     project_cards_dir,
 )
-from app.pipeline.p3_render.render import (
-    DEFAULT_REPORT_TEMPLATE,
-    load_cards,
-    render_project_report,
-    render_report,
-)
-from app.pipeline.p4_library.library import build_show, ensure_default_template
+from app.tasks.progress_reporter import ProgressReporter
+from app.tasks.review_gate import ReviewAborted, ReviewGate
 from app.tasks.snapshot import SnapshotSettingsSession
 
 logger = logging.getLogger(__name__)
@@ -51,8 +47,6 @@ TERMINAL_STAGES = ("done", "failed", "canceled")
 
 PROGRESS_PREPROCESS = 40
 PROGRESS_ANALYZE = 85
-PROGRESS_RENDER = 92
-PROGRESS_DONE = 100
 
 # 项目分析阶段 40-85 的内部比例：集级 L1/L2 占 40-80，L3/L4 聚合占 80-85
 PROJECT_EPISODE_PROGRESS_END = 80
@@ -98,6 +92,9 @@ class TaskWorker:
     # ---------- 主循环 ----------
 
     def _loop(self) -> None:
+        # 启动时先把上次停在等待确认的任务送回队列：进程退出后闸门内存状态
+        # 已丢失，无法原地恢复等待，只能重跑；断点续跑会跳过已完成层。
+        self._requeue_waiting()
         while not self._stop.is_set():
             try:
                 worked = self.run_once()
@@ -107,6 +104,19 @@ class TaskWorker:
             if not worked:
                 self._wake.wait(self._poll_interval)
                 self._wake.clear()
+
+    def _requeue_waiting(self) -> None:
+        """把重启前停在等待确认的任务重新排队；只在 Worker 主循环启动时调用。"""
+        try:
+            with self._session_factory() as db:
+                db.execute(
+                    update(Task)
+                    .where(Task.status == "waiting", Task.stage == "awaiting_review")
+                    .values(status="pending", updated_at=func.now())
+                )
+                db.commit()
+        except Exception:  # noqa: BLE001 恢复失败不能阻止 Worker 启动
+            logger.exception("等待确认任务重新入队失败")
 
     def run_once(self) -> bool:
         """领取并执行一条任务；返回是否真的处理了任务（供测试与循环使用）。"""
@@ -172,14 +182,28 @@ class TaskWorker:
             return
 
         try:
+            review_notes = self._apply_review_rejections(db, task)
             # 预处理：状态已标记且产物在盘上才算完成；asr_missing 的降级产物同样接受
             if not self._preprocess_ready(video):
-                if not self._update(db, task_id, stage="preprocessing", progress=progress):
+                detail = {"phase": "preprocessing", "message": "预处理中"}
+                if not self._update(
+                    db,
+                    task_id,
+                    stage="preprocessing",
+                    progress=progress,
+                    progress_detail=detail,
+                ):
                     return
                 stage = "preprocessing"
-                self._run_preprocess(db, video)
+                self._run_preprocess(db, video, task_id=task_id, detail=detail)
                 progress = max(progress, PROGRESS_PREPROCESS)
-                if not self._update(db, task_id, stage="preprocessing", progress=progress):
+                if not self._update(
+                    db,
+                    task_id,
+                    stage="preprocessing",
+                    progress=progress,
+                    progress_detail={"phase": "preprocessing", "message": "预处理完成"},
+                ):
                     return
 
             if self._is_canceled(db, task_id):
@@ -192,11 +216,19 @@ class TaskWorker:
                 if not self._update(db, task_id, stage="analyzing", progress=progress):
                     return
                 stage = "analyzing"
-                outcome = self._run_analysis(db, task_id, video, snapshot)
+                outcome = self._run_analysis(
+                    db, task_id, video, snapshot, review_notes=review_notes
+                )
                 if outcome != "done":
                     return
                 progress = max(progress, PROGRESS_ANALYZE)
-                if not self._update(db, task_id, stage="analyzing", progress=progress):
+                if not self._update(
+                    db,
+                    task_id,
+                    stage="analyzing",
+                    progress=progress,
+                    progress_detail={"phase": "analyzing", "message": "拆解完成"},
+                ):
                     return
                 if not self._analysis_ready(video.id):
                     raise RuntimeError("拆解未产出可用卡片，请检查模型服务后重试")
@@ -204,14 +236,8 @@ class TaskWorker:
             if self._is_canceled(db, task_id):
                 return
 
-            progress = max(progress, PROGRESS_ANALYZE)
-            if not self._update(db, task_id, stage="rendering", progress=progress):
-                return
-            stage = "rendering"
-            self._run_render(db, task_id, video)
-            self._update(
-                db, task_id, stage="done", progress=PROGRESS_DONE, status="done", error=None
-            )
+            stage = "awaiting_report_review"
+            self._await_report_review(db, task, progress)
         except Exception as exc:  # noqa: BLE001 单任务失败必须落库而不是打死 Worker
             logger.exception("拆解任务 %s 在 %s 阶段失败", task_id, stage)
             self._handle_failure(db, task_id, stage, exc)
@@ -235,6 +261,7 @@ class TaskWorker:
             return
 
         try:
+            review_notes = self._apply_review_rejections(db, task)
             videos = load_project_videos(db, project.id)
             if not videos:
                 raise TaskStageError("项目还没有集，请先添加视频")
@@ -249,10 +276,24 @@ class TaskWorker:
                 return
             stage = "preprocessing"
             for index, video in enumerate(videos, start=1):
+                detail = {
+                    "phase": "preprocessing",
+                    "message": f"预处理 Ep {index}/{len(videos)}",
+                    "ep": index,
+                    "ep_total": len(videos),
+                }
+                if not self._update(db, task_id, progress_detail=detail):
+                    return
                 if not self._preprocess_ready(video):
-                    self._run_preprocess(db, video)
+                    self._run_preprocess(db, video, task_id=task_id, detail=detail)
                 progress = max(progress, int(PROGRESS_PREPROCESS * index / len(videos)))
-                if not self._update(db, task_id, stage="preprocessing", progress=progress):
+                if not self._update(
+                    db,
+                    task_id,
+                    stage="preprocessing",
+                    progress=progress,
+                    progress_detail=detail,
+                ):
                     return
                 if self._is_canceled(db, task_id):
                     return
@@ -264,12 +305,18 @@ class TaskWorker:
                     return
                 stage = "analyzing"
                 outcome = self._run_project_analysis(
-                    db, task_id, project, videos, snapshot
+                    db, task_id, project, videos, snapshot, review_notes=review_notes
                 )
                 if outcome != "done":
                     return
                 progress = max(progress, PROGRESS_ANALYZE)
-                if not self._update(db, task_id, stage="analyzing", progress=progress):
+                if not self._update(
+                    db,
+                    task_id,
+                    stage="analyzing",
+                    progress=progress,
+                    progress_detail={"phase": "analyzing", "message": "拆解完成"},
+                ):
                     return
                 if not self._project_analysis_ready(project.id, videos):
                     raise RuntimeError("拆解未产出可用卡片，请检查模型服务后重试")
@@ -277,23 +324,90 @@ class TaskWorker:
             if self._is_canceled(db, task_id):
                 return
 
-            progress = max(progress, PROGRESS_ANALYZE)
-            if not self._update(db, task_id, stage="rendering", progress=progress):
-                return
-            stage = "rendering"
-            self._run_project_render(db, task_id, project, videos)
-            project.status = "done"
-            db.commit()
-            self._update(
-                db, task_id, stage="done", progress=PROGRESS_DONE, status="done", error=None
-            )
+            stage = "awaiting_report_review"
+            self._await_report_review(db, task, progress)
         except Exception as exc:  # noqa: BLE001 单任务失败必须落库而不是打死 Worker
             logger.exception("项目拆解任务 %s 在 %s 阶段失败", task_id, stage)
             project.status = "ready"
             db.commit()
             self._handle_failure(db, task_id, stage, exc)
 
-    def _run_preprocess(self, db: Session, video: Video) -> None:
+    @staticmethod
+    def _discard(*paths: Path) -> None:
+        for path in paths:
+            # 打回只清理需要重算的产物；不存在说明本来就待重建。
+            path.unlink(missing_ok=True)
+
+    def _apply_review_rejections(self, db: Session, task: Task) -> dict[int, list[dict]]:
+        """打回后由 Worker 清理受影响产物，让断点续跑重新生成这些层。
+
+        清理必须发生在任务被领取之后，避免 API 线程与正在跑的 Worker
+        同时读写产物；清理成功才清空审核材料，失败重试仍能凭 rejected 重做。
+        返回按视频分组的修改意见，供 L1 重跑时作为提示词注入。
+        """
+        review = task.review_json if isinstance(task.review_json, dict) else {}
+        rejected = review.get("rejected") if isinstance(review.get("rejected"), list) else []
+        # 意见要在清理前读取，并保留到重新送审成功：进程重启后 Worker
+        # 重新领取任务时，review_json 已清空但 repair_json 仍在，意见不会丢。
+        repair = task.repair_json if isinstance(task.repair_json, dict) else {}
+        review_notes: dict[int, list[dict]] = {}
+        for entry in repair.get("notes") or []:
+            if not isinstance(entry, dict):
+                continue
+            note = str(entry.get("reason") or "").strip()
+            try:
+                video_id = int(entry.get("video_id"))
+            except (TypeError, ValueError):
+                continue
+            if not note:
+                continue
+            review_notes.setdefault(video_id, []).append(
+                {"scene_id": entry.get("scene_id"), "note": note}
+            )
+        if not rejected and not review_notes:
+            return {}
+        work = settings.data_dir / "work"
+        project_cards = (
+            work / f"project_{task.project_id}" / "cards" if task.project_id else None
+        )
+        for entry in rejected:
+            if not isinstance(entry, dict):
+                continue
+            layer = entry.get("layer")
+            video_id = entry.get("video_id")
+            cards = work / str(video_id) / "cards" if video_id is not None else None
+            if layer == "L1" and cards is not None:
+                # 场景卡是整集拆解的顶点，L1 作废后 L2 及项目聚合层都要重跑。
+                self._discard(cards / "l1.json", cards / "l2.json")
+                if project_cards is not None:
+                    self._discard(project_cards / "l3.json", project_cards / "l4.json")
+                else:
+                    self._discard(cards / "l3.json", cards / "l4.json")
+            elif layer == "L2" and cards is not None:
+                self._discard(cards / "l2.json")
+                if project_cards is not None:
+                    self._discard(project_cards / "l3.json", project_cards / "l4.json")
+            elif layer == "L3" and project_cards is not None:
+                self._discard(project_cards / "l3.json", project_cards / "l4.json")
+            elif layer == "L4" and project_cards is not None:
+                self._discard(project_cards / "l4.json")
+        if rejected:
+            task.review_json = None
+        # repair_json 暂不清理，等任务重新送审成功后由 _await_report_review 清空
+        db.commit()
+        return review_notes
+
+    def _run_preprocess(
+        self,
+        db: Session,
+        video: Video,
+        *,
+        task_id: int | None = None,
+        detail: dict | None = None,
+    ) -> None:
+        # 预处理可能跑几分钟（下载/ASR），先写明细让任务中心不至于长时间停在旧文案
+        if task_id is not None and detail is not None:
+            self._update(db, task_id, progress_detail=detail)
         try:
             preprocess_video(video, force=False, db=db)
         except Exception as exc:
@@ -305,21 +419,41 @@ class TaskWorker:
         video.status = "preprocessed"
         video.error = None
         db.commit()
+        if task_id is not None and detail is not None:
+            self._update(db, task_id, progress_detail=detail)
 
     def _run_analysis(
-        self, db: Session, task_id: int, video: Video, snapshot: dict
+        self,
+        db: Session,
+        task_id: int,
+        video: Video,
+        snapshot: dict,
+        review_notes: dict[int, list[dict]] | None = None,
     ) -> str:
-        """跑 analyze_video，同时轮询卡片文件更新子层进度。
+        """跑 analyze_video，同时轮询明细、锚点确认与取消状态。
 
-        分析放在独立线程只是因为 P2 没有进度回调；主线程不杀它，取消后仍等
-        当前模型调用结束。analyze_video 的 db 参数只用快照伪 Session，
-        真正的数据库会话留在 Worker 线程，避免跨线程使用 Session。
+        分析必须在独立线程：主线程要持续取快照写库，并在等待确认时响应
+        continue/cancel。主线程不杀分析线程，取消后仍等当前模型调用结束。
+        analyze_video 的 db 参数只用快照伪 Session，真正的数据库会话留在
+        Worker 线程，避免跨线程使用 Session。
+        review_notes 是打回意见（video_id -> [{scene_id, note}]），只取本集。
         """
         outcome: dict[str, object] = {}
+        reporter = ProgressReporter()
+        gate = ReviewGate()
+        notes = (review_notes or {}).get(video.id)
 
         def _target() -> None:
             try:
-                outcome["summary"] = analyze_video(video, SnapshotSettingsSession(snapshot))
+                outcome["summary"] = analyze_video(
+                    video,
+                    SnapshotSettingsSession(snapshot),
+                    progress=reporter.report,
+                    review_gate=gate,
+                    review_notes=notes,
+                )
+            except ReviewAborted as exc:
+                outcome["aborted"] = exc
             except Exception as exc:  # noqa: BLE001 线程内异常必须带回主线程落库
                 outcome["error"] = exc
 
@@ -329,28 +463,71 @@ class TaskWorker:
         started_at = time.time()
         thread.start()
         last_progress = PROGRESS_PREPROCESS
+        last_detail: dict | None = None
+        waiting = False
 
         while thread.is_alive():
             if self._stop.is_set():
-                # 进程正在退出：任务保持 running，下次启动从阶段产物续跑
+                # 进程正在退出：任务保持 running，下次启动从阶段产物续跑；
+                # 释放可能阻塞在锚点确认的 P2 线程，避免重启后残留等待线程
+                gate.abort()
                 logger.info("Worker 停止中，任务 %s 的分析保持 running", task_id)
                 return "stopped"
             if self._is_canceled(db, task_id):
-                # 模型调用不可中断，等它自然结束；期间不再写库
+                # 模型调用不可中断，先唤醒可能阻塞在锚点确认的 P2 线程再等它结束
+                gate.abort()
                 thread.join()
                 return "canceled"
 
+            # 文件级进度仍按卡片落盘推进，明细只负责解释当前在做什么
             layer_progress = self._analysis_progress(video.id, started_at)
             if layer_progress > last_progress:
                 last_progress = layer_progress
                 if not self._update(
                     db, task_id, stage="analyzing", progress=layer_progress
                 ):
+                    gate.abort()
                     thread.join()
                     return "canceled"
+
+            detail = reporter.snapshot()
+            if detail is not None and detail != last_detail:
+                if not self._update(db, task_id, progress_detail=detail):
+                    gate.abort()
+                    thread.join()
+                    return "canceled"
+                last_detail = detail
+
+            payload = gate.snapshot()
+            if payload is not None and not waiting:
+                # 首次看到确认负载：落库为 waiting，前端据此展示锚点并等待用户操作
+                waiting = True
+                published = self._update(
+                    db,
+                    task_id,
+                    stage="awaiting_review",
+                    status="waiting",
+                    progress_detail={**payload, "phase": "anchors"},
+                )
+                if not published:
+                    gate.abort()
+                    thread.join()
+                    return "canceled"
+            elif waiting:
+                # 用标量查询而不是身份映射：continue/cancel 来自其他会话
+                status = self._task_status(db, task_id)
+                if status == "canceled":
+                    gate.abort()
+                    thread.join()
+                    return "canceled"
+                if status == "running":
+                    gate.resume()
+                    waiting = False
             thread.join(0.3)
 
         thread.join()
+        if isinstance(outcome.get("aborted"), ReviewAborted):
+            return "canceled"
         error = outcome.get("error")
         if isinstance(error, Exception):
             raise error
@@ -372,26 +549,6 @@ class TaskWorker:
                 raise TaskStageError(f"{layer} 层调用失败（{detail}），请检查模型服务后重试")
         return "done"
 
-    def _run_render(self, db: Session, task_id: int, video: Video) -> None:
-        cards = load_cards(self._cards_dir(video.id))
-        if not cards.get("l2"):
-            raise RuntimeError("拆解未产出可用卡片，请检查模型服务后重试")
-
-        episode = self._load_episode_info(video.id)
-        template = ensure_default_template(db)
-        report = render_report(
-            video,
-            cards,
-            self._report_meta(video, episode),
-            self._partial(cards),
-            template_text=template.render_template or DEFAULT_REPORT_TEMPLATE,
-        )
-        # 渲染已完成、入库前再写一次进度；若期间被取消，条件更新会拒绝，
-        # 此时不再入库，保持「完成当前阶段后自然停」的取消语义。
-        if not self._update(db, task_id, stage="rendering", progress=PROGRESS_RENDER):
-            return
-        build_show(video, cards, report, db)
-
     def _run_project_analysis(
         self,
         db: Session,
@@ -399,50 +556,98 @@ class TaskWorker:
         project: Project,
         videos: list[Video],
         snapshot: dict,
+        review_notes: dict[int, list[dict]] | None = None,
     ) -> str:
         """跑 analyze_project，并按集卡/聚合文件出现情况更新子进度。
 
-        与单集路径一样放独立线程只因 P2 没有进度回调；分析线程内新建数据库
+        与单集路径一样放独立线程以轮询明细和锚点确认；分析线程内新建数据库
         会话读取项目视频，模型配置仍由快照伪 Session 隔离。
         """
 
         outcome: dict[str, object] = {}
+        reporter = ProgressReporter()
+        gate = ReviewGate()
 
         def _target() -> None:
             try:
                 with self._session_factory() as analysis_db:
                     outcome["summary"] = analyze_project(
-                        project, analysis_db, SnapshotSettingsSession(snapshot)
+                        project,
+                        analysis_db,
+                        SnapshotSettingsSession(snapshot),
+                        progress=reporter.report,
+                        review_gate=gate,
+                        review_notes=review_notes,
                     )
+            except ReviewAborted as exc:
+                outcome["aborted"] = exc
             except Exception as exc:  # noqa: BLE001 线程内异常必须带回主线程落库
                 outcome["error"] = exc
 
         thread = threading.Thread(
             target=_target, name=f"dramatear-analyze-project-{task_id}", daemon=True
         )
-        video_ids = [video.id for video in videos]
         thread.start()
         last_progress = PROGRESS_PREPROCESS
+        last_detail: dict | None = None
+        waiting = False
 
         while thread.is_alive():
             if self._stop.is_set():
+                gate.abort()
                 logger.info("Worker 停止中，项目任务 %s 的分析保持 running", task_id)
                 return "stopped"
             if self._is_canceled(db, task_id):
+                gate.abort()
                 thread.join()
                 return "canceled"
 
-            layer_progress = self._project_analysis_progress(project.id, video_ids)
+            layer_progress = self._project_analysis_progress(project.id, videos)
             if layer_progress > last_progress:
                 last_progress = layer_progress
                 if not self._update(
                     db, task_id, stage="analyzing", progress=layer_progress
                 ):
+                    gate.abort()
                     thread.join()
                     return "canceled"
+
+            detail = reporter.snapshot()
+            if detail is not None and detail != last_detail:
+                if not self._update(db, task_id, progress_detail=detail):
+                    gate.abort()
+                    thread.join()
+                    return "canceled"
+                last_detail = detail
+
+            payload = gate.snapshot()
+            if payload is not None and not waiting:
+                waiting = True
+                published = self._update(
+                    db,
+                    task_id,
+                    stage="awaiting_review",
+                    status="waiting",
+                    progress_detail={**payload, "phase": "anchors"},
+                )
+                if not published:
+                    gate.abort()
+                    thread.join()
+                    return "canceled"
+            elif waiting:
+                status = self._task_status(db, task_id)
+                if status == "canceled":
+                    gate.abort()
+                    thread.join()
+                    return "canceled"
+                if status == "running":
+                    gate.resume()
+                    waiting = False
             thread.join(0.3)
 
         thread.join()
+        if isinstance(outcome.get("aborted"), ReviewAborted):
+            return "canceled"
         error = outcome.get("error")
         if isinstance(error, Exception):
             raise error
@@ -467,62 +672,28 @@ class TaskWorker:
                 )
         return "done"
 
-    def _run_project_render(
-        self, db: Session, task_id: int, project: Project, videos: list[Video]
-    ) -> None:
-        project_cards = load_cards(project_cards_dir(project.id))
-        arc_card = project_cards.get("l3")
-        show_card = project_cards.get("l4")
+    def _await_report_review(self, db: Session, task: Task, progress: int) -> None:
+        from app.services.task_review import prepare_review
 
-        l2_cards: list[dict] = []
-        episodes: list[dict] = []
-        for video in videos:
-            cards = load_cards(self._cards_dir(video.id))
-            l2 = cards.get("l2")
-            if isinstance(l2, dict):
-                l2_cards.append(l2)
-            elif isinstance(l2, list):
-                l2_cards.extend(item for item in l2 if isinstance(item, dict))
-
-            info = self._load_episode_info(video.id)
-            l1 = cards.get("l1")
-            episodes.append(
-                {
-                    "video_id": video.id,
-                    "ep": video.ep_no if video.ep_no is not None else info.get("ep") or 1,
-                    "title": video.title,
-                    "subtitle_sources": info.get("subtitle_sources") or [],
-                    "coverage_level": info.get("coverage_level"),
-                    "asr_pending_review": bool(info.get("asr_pending_review")),
-                    "asr_missing": bool(info.get("asr_missing")),
-                    "l1_observed": isinstance(l1, dict) and bool(l1.get("cards")),
-                }
+        with db.no_autoflush:
+            prepare_review(task, db)
+            review = task.review_json
+            set_committed_value(task, "review_json", review)
+            db.execute(
+                update(Task)
+                .where(Task.id == task.id, Task.status == "running")
+                .values(
+                    stage="awaiting_report_review",
+                    status="waiting",
+                    progress=max(progress, PROGRESS_ANALYZE),
+                    review_json=review,
+                    # 修复意见已完成使命（新一轮审核材料已生成），此时才清空
+                    repair_json={},
+                    progress_detail_json={"phase": "awaiting_report_review", "message": "等待审核"},
+                    updated_at=func.now(),
+                )
             )
-        if not l2_cards:
-            raise RuntimeError("拆解未产出可用卡片，请检查模型服务后重试")
-
-        meta = self._project_report_meta(project, episodes)
-        template = ensure_default_template(db)
-        report = render_project_report(
-            project,
-            episodes,
-            l2_cards,
-            arc_card,
-            show_card,
-            meta,
-            template_text=template.render_template or DEFAULT_REPORT_TEMPLATE,
-        )
-        if not self._update(db, task_id, stage="rendering", progress=PROGRESS_RENDER):
-            return
-
-        cards: dict = {"l2": l2_cards}
-        if isinstance(arc_card, dict):
-            cards["l3"] = arc_card
-        if isinstance(show_card, dict):
-            cards["l4"] = show_card
-        build_show(project, cards, report, db, project_id=project.id)
-
-    # ---------- 状态与进度 ----------
+        db.commit()
 
     def _update(
         self,
@@ -533,6 +704,7 @@ class TaskWorker:
         progress=_UNSET,
         status=_UNSET,
         error=_UNSET,
+        progress_detail=_UNSET,
     ) -> bool:
         """条件更新任务行；返回 False 表示任务已被取消、本次写入被拒绝。"""
         values: dict[str, object] = {"updated_at": func.now()}
@@ -544,6 +716,8 @@ class TaskWorker:
             values["status"] = status
         if error is not _UNSET:
             values["error"] = error
+        if progress_detail is not _UNSET:
+            values["progress_detail_json"] = progress_detail
 
         result = db.execute(
             update(Task)
@@ -553,12 +727,14 @@ class TaskWorker:
         db.commit()
         return result.rowcount > 0
 
-    def _is_canceled(self, db: Session, task_id: int) -> bool:
-        # 用标量查询而不是身份映射里的对象，确保看到其他会话刚写入的取消状态
-        status = db.execute(
+    def _task_status(self, db: Session, task_id: int) -> str | None:
+        # 用标量查询而不是身份映射里的对象，确保看到其他会话刚写入的状态
+        return db.execute(
             select(Task.status).where(Task.id == task_id)
         ).scalar_one_or_none()
-        return status == "canceled"
+
+    def _is_canceled(self, db: Session, task_id: int) -> bool:
+        return self._task_status(db, task_id) == "canceled"
 
     def _handle_failure(
         self, db: Session, task_id: int, stage: str, exc: Exception
@@ -608,53 +784,75 @@ class TaskWorker:
                 continue
         return progress
 
+    def _episode_analysis_ready(self, video: Video) -> bool:
+        """项目口径：集卡存在且集号与项目 ep_no 一致才算完成。
+
+        单集跑过的 EP1 卡片会被项目重跑覆盖，仅按文件存在判断会让进度虚高，
+        并让项目任务误以为分析已完成而跳过重跑。
+        """
+        path = self._cards_dir(video.id) / "l2.json"
+        if not path.is_file():
+            return False
+        if video.ep_no is None:
+            return True
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        return isinstance(payload, dict) and payload.get("ep") == video.ep_no
+
+    def _episodes_aligned(self, video: Video) -> bool:
+        """episodes.json 的集号与场景 ID 必须已按项目集号落盘。
+
+        历史项目只在内存覆写集号，episodes.json 仍是 EP1；前端按 scene_id
+        关联 L1 卡帧会落空。未对齐时让拆解阶段重跑一次（卡片齐全不调模型）。
+        """
+
+        if video.ep_no is None:
+            return True
+        info = self._load_episode_info(video.id)
+        if not info:
+            return True
+        try:
+            ep = int(info.get("ep"))
+        except (TypeError, ValueError):
+            return False
+        if ep != video.ep_no:
+            return False
+        scenes = info.get("scenes")
+        if not isinstance(scenes, list):
+            return True
+        return all(
+            not isinstance(scene, dict)
+            or scene.get("id") == f"EP{video.ep_no}-S{index}"
+            for index, scene in enumerate(scenes, start=1)
+        )
+
     def _project_analysis_ready(self, project_id: int, videos: list[Video]) -> bool:
-        # 集卡与项目级 L3/L4 全部在盘上才算完成，否则续跑聚合
+        # 集卡与项目级 L3/L4 全部在盘上、episodes 集号已对齐才算完成
         cards_dir = project_cards_dir(project_id)
         return (
             bool(videos)
-            and all(self._analysis_ready(video.id) for video in videos)
+            and all(self._episode_analysis_ready(video) for video in videos)
+            and all(self._episodes_aligned(video) for video in videos)
             and (cards_dir / "l3.json").is_file()
             and (cards_dir / "l4.json").is_file()
         )
 
-    def _project_analysis_progress(self, project_id: int, video_ids: list[int]) -> int:
+    def _project_analysis_progress(self, project_id: int, videos: list[Video]) -> int:
         progress = PROGRESS_PREPROCESS
-        if video_ids:
+        if videos:
             completed = sum(
-                1 for video_id in video_ids if self._analysis_ready(video_id)
+                1 for video in videos if self._episode_analysis_ready(video)
             )
             span = PROJECT_EPISODE_PROGRESS_END - PROGRESS_PREPROCESS
-            progress += int(span * completed / len(video_ids))
+            progress += int(span * completed / len(videos))
         cards_dir = project_cards_dir(project_id)
         if (cards_dir / "l3.json").is_file():
             progress = max(progress, PROJECT_EPISODE_PROGRESS_END + 2)
         if (cards_dir / "l4.json").is_file():
             progress = max(progress, PROGRESS_ANALYZE)
         return progress
-
-    def _project_report_meta(self, project: Project, episodes: list[dict]) -> dict:
-        sources: list[str] = []
-        for episode in episodes:
-            for source in episode.get("subtitle_sources") or []:
-                source = str(source).strip()
-                if source and source not in sources:
-                    sources.append(source)
-        return {
-            "title": str(project.title or ""),
-            "ep_count": len(episodes),
-            "total_episodes": len(episodes),
-            "subtitle_sources": sources,
-            "asr_pending_review": any(
-                bool(episode.get("asr_pending_review")) for episode in episodes
-            ),
-            # 只有所有集都缺 ASR 时才写「ASR 未产出」，避免掩盖部分集可用
-            "asr_missing": bool(episodes)
-            and all(bool(episode.get("asr_missing")) for episode in episodes),
-            "frame_observed": any(
-                bool(episode.get("l1_observed")) for episode in episodes
-            ),
-        }
 
     def _load_episode_info(self, video_id: int) -> dict:
         path = self._episodes_path(video_id)
@@ -666,27 +864,10 @@ class TaskWorker:
             return {}
         return payload if isinstance(payload, dict) else {}
 
-    def _report_meta(self, video: Video, episode: dict) -> dict:
-        meta = dict(video.meta_json) if isinstance(video.meta_json, dict) else {}
-        meta["title"] = str(video.title or meta.get("title") or "").strip()
-        meta["duration_s"] = video.duration_s
-        if episode:
-            meta["subtitle_sources"] = episode.get("subtitle_sources") or []
-            meta["coverage_level"] = episode.get("coverage_level")
-            meta["asr_pending_review"] = bool(episode.get("asr_pending_review"))
-            meta["ep"] = episode.get("ep")
-        return meta
-
-    def _partial(self, cards: dict) -> bool:
-        for layer in ("l4", "l3"):
-            payload = cards.get(layer)
-            if isinstance(payload, dict) and isinstance(payload.get("partial"), bool):
-                return payload["partial"]
-        return True
-
 
 _worker: TaskWorker | None = None
 _worker_guard = threading.Lock()
+
 
 
 def get_worker() -> TaskWorker:

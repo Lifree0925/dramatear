@@ -11,19 +11,37 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app import __version__
+from app.core import security
+from app.core.config import bootstrap_dir, settings
+from app.core.single_instance import acquire_single_instance, existing_instance_alive, lock_data_directory
+from app.core.storage import migrate_pending_storage
+
+SESSION_TOKEN = settings.auth_token or security.generate_token()
+settings.auth_token = SESSION_TOKEN
+security.set_token(SESSION_TOKEN)
+
+# 数据库引擎在导入路由时创建，先完成迁移并持有目录锁。
+_LOCK_FD = acquire_single_instance()
+if _LOCK_FD is None:
+    if existing_instance_alive():
+        print("backend: existing instance is running; this process exits", flush=True)
+        sys.exit(0)
+    raise RuntimeError("无法获取后端启动目录锁")
+settings.data_dir, _DATA_LOCKS = migrate_pending_storage(bootstrap_dir, lock_data_directory)
+
 from app.api import (
     analyze as analyze_api,
+    artifacts as artifacts_api,
     health,
     preprocess as preprocess_api,
     projects as projects_api,
     reports as reports_api,
+    review as review_api,
     settings as settings_api,
     tasks as tasks_api,
+    trending as trending_api,
     videos,
 )
-from app.core import security
-from app.core.config import settings
-from app.core.single_instance import acquire_single_instance, existing_instance_alive
 from app.tasks.worker import start_worker, stop_worker
 
 ALLOWED_ORIGINS = [
@@ -40,21 +58,6 @@ ALLOWED_ORIGINS = [
 ALLOWED_ORIGIN_REGEX = r"https?://(tauri\.localhost|localhost|127\.0\.0\.1)(:\d+)?"
 
 PUBLIC_PATHS = {"/api/health", "/docs", "/openapi.json", "/redoc"}
-
-# 令牌先落到 settings，单实例锁元数据才能带上实际值供桌面壳复用。
-SESSION_TOKEN = settings.auth_token or security.generate_token()
-settings.auth_token = SESSION_TOKEN
-security.set_token(SESSION_TOKEN)
-
-# 单实例锁：同一数据目录已有后端存活时本进程退出，避免孤儿进程堆积与并发写库。
-# 锁获取失败不等于已有实例，必须探测真实存活后再决定。
-_LOCK_FD = acquire_single_instance()
-if _LOCK_FD is None:
-    if existing_instance_alive():
-        print("backend: existing instance is running; this process exits", flush=True)
-        sys.exit(0)
-    print("backend: single-instance lock unavailable; continuing startup", flush=True)
-
 
 def run_migrations_if_needed() -> None:
     """打包环境（PyInstaller）启动时自动执行 Alembic 迁移。"""
@@ -109,7 +112,9 @@ def create_app() -> FastAPI:
         # OPTIONS 预检不携带自定义头，放行后交给 CORS 中间件处理
         if request.method == "OPTIONS" or request.url.path in PUBLIC_PATHS:
             return await call_next(request)
-        if not security.check_token(request.headers.get("x-auth-token")):
+        # <video>/<img> 无法自定义请求头，query token 是媒体流的唯一鉴权通道
+        token = request.headers.get("x-auth-token") or request.query_params.get("token")
+        if not security.check_token(token):
             return JSONResponse(status_code=401, content={"detail": "未授权"})
         return await call_next(request)
 
@@ -119,8 +124,11 @@ def create_app() -> FastAPI:
     app.include_router(analyze_api.router)
     app.include_router(projects_api.router)
     app.include_router(reports_api.router)
+    app.include_router(review_api.router)
     app.include_router(tasks_api.router)
     app.include_router(videos.router)
+    app.include_router(artifacts_api.router)
+    app.include_router(trending_api.router)
     return app
 
 

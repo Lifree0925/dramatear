@@ -352,6 +352,32 @@ def test_l34_prompts_mark_single_episode_degradation() -> None:
     assert "第 9 问固定为「集末钩子怎么留」" in l4_user
 
 
+def test_l34_prompts_require_character_keys_from_l1() -> None:
+    character_names = {1: ["角色A", "角色B"], 2: ["角色A", "未知角色"]}
+    for system in (prompts.L3_SYSTEM, prompts.L4_SYSTEM):
+        assert "角色键集合" in system
+        # 泛称是现网产物里的实际退化形态，系统提示必须显式禁止
+        assert "男生" in system and "女生" in system
+
+    l3_user = prompts.build_l3_messages(
+        [make_episode_card()], character_names=character_names
+    )[1]["content"]
+    assert "角色键集合" in l3_user
+    assert "EP1：角色A、角色B" in l3_user
+    assert "EP2：角色A、未知角色" in l3_user
+
+    l4_user = prompts.build_l4_messages(
+        [make_arc_card()],
+        [make_episode_card()],
+        character_names=character_names,
+    )[1]["content"]
+    assert "EP2：角色A、未知角色" in l4_user
+
+    # L1 不可用时没有角色键可约束，不应注入空集合
+    l3_without = prompts.build_l3_messages([make_episode_card()])[1]["content"]
+    assert "角色键集合" not in l3_without
+
+
 # ---------- L1 启用策略 ----------
 
 
@@ -428,7 +454,7 @@ class _RecordingClient:
         self.responses = list(responses)
         self.calls: list[list[dict]] = []
 
-    def chat_json(self, messages, model, temperature=0.0):
+    def chat_json(self, messages, model, temperature=0.0, **kwargs):
         self.calls.append(messages)
         return self.responses.pop(0)
 
@@ -457,7 +483,7 @@ class _ExceptionClient:
         self.responses = list(responses)
         self.calls: list[list[dict]] = []
 
-    def chat_json(self, messages, model, temperature=0.0):
+    def chat_json(self, messages, model, temperature=0.0, **kwargs):
         self.calls.append(messages)
         item = self.responses.pop(0)
         if isinstance(item, Exception):
@@ -493,7 +519,7 @@ class _FakeLLMClient:
         self.layer = getattr(cfg, "layer", "")
         self.scene_calls = 0
 
-    def chat_json(self, messages, model, temperature=0.0):
+    def chat_json(self, messages, model, temperature=0.0, **kwargs):
         if model is SceneCard:
             self.scene_calls += 1
             index = self.scene_calls

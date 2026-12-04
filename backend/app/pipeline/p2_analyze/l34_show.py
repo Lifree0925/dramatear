@@ -21,12 +21,20 @@ def is_partial(episode_cards: list) -> bool:
     return len(episode_cards) < 2
 
 
-def run_l3(episode_cards: list, *, client) -> ArcCard:
+def run_l3(
+    episode_cards: list,
+    *,
+    client,
+    character_names: dict[int, list[str]] | None = None,
+) -> ArcCard:
     """生成 L3 弧卡；单集时只保留本集可证实的账本。"""
 
     partial = is_partial(episode_cards)
-    messages = build_l3_messages(episode_cards, partial=partial)
-    card = chat_card(client, messages, ArcCard, context="L3 弧卡")
+    messages = build_l3_messages(
+        episode_cards, partial=partial, character_names=character_names
+    )
+    # 多集聚合输入长、思考久，单次超时放宽到 10 分钟
+    card = chat_card(client, messages, ArcCard, context="L3 弧卡", timeout=600.0)
     if partial and not card.partial:
         card = card.model_copy(update={"partial": True})
     return card
@@ -38,6 +46,7 @@ def run_l4(
     *,
     client,
     data_card: dict | None = None,
+    character_names: dict[int, list[str]] | None = None,
 ) -> ShowCard:
     """生成 L4 全剧卡；单集时强制 partial 与「单集样本」分布说明。"""
 
@@ -47,8 +56,9 @@ def run_l4(
         episode_cards,
         data_card=data_card,
         partial=partial,
+        character_names=character_names,
     )
-    card = chat_card(client, messages, ShowCard, context="L4 全剧卡")
+    card = chat_card(client, messages, ShowCard, context="L4 全剧卡", timeout=600.0)
     if partial:
         # 口径说明不交给模型自由发挥，避免单集样本被渲染成全剧结论。
         card = card.model_copy(

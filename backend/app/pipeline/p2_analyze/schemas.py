@@ -169,7 +169,10 @@ class EstablishedAt(StrictCard):
 class Escalation(StrictCard):
     """债务加码事件，必须能回溯到集号与时间戳。"""
 
-    content: str = Field(min_length=1)
+    content: str = Field(
+        min_length=1,
+        description="加码事件；人物使用输入角色键（角色A/角色B…），禁止男生/女生等泛称",
+    )
     ep: int = Field(ge=1)
     t: float = Field(ge=0)
 
@@ -177,9 +180,15 @@ class Escalation(StrictCard):
 class DebtItem(StrictCard):
     """L3 情绪债账本条目。"""
 
-    content: str = Field(min_length=1, description="债的具体内容")
+    content: str = Field(
+        min_length=1,
+        description="债的具体内容；人物使用输入角色键（角色A/角色B…），禁止男生/女生等泛称",
+    )
     established_at: EstablishedAt
-    witnesses: list[str] = Field(default_factory=list, description="见证人")
+    witnesses: list[str] = Field(
+        default_factory=list,
+        description="见证人角色键列表，必须来自输入角色键集合",
+    )
     escalations: list[Escalation] = Field(
         default_factory=list,
         description="加码事件；单集样本没有跨集加码时留空",
@@ -201,7 +210,10 @@ class InfoGapWhen(StrictCard):
 class InfoGap(StrictCard):
     """L3 信息差账本条目。"""
 
-    who_knows_what: str = Field(min_length=1, description="谁在何时知道了什么")
+    who_knows_what: str = Field(
+        min_length=1,
+        description="谁在何时知道了什么；人物使用输入角色键（角色A/角色B…），禁止男生/女生等泛称",
+    )
     when: InfoGapWhen
     audience_knows_more: bool = Field(description="观众是否比角色多知道")
 
@@ -262,7 +274,10 @@ class BorrowItem(StrictCard):
 
     q_no: int = Field(ge=1, le=10, description="问题编号 1–10，第 9 问固定为「集末钩子怎么留」")
     question: str = Field(min_length=1)
-    answer: str = Field(min_length=1)
+    answer: str = Field(
+        min_length=1,
+        description="借鉴答案；人物使用输入角色键（角色A/角色B…），禁止男生/女生等泛称",
+    )
     evidence: EvidenceRef = Field(description="支撑答案的集号+时间戳+帧名引用")
 
 

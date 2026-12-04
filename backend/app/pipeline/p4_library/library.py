@@ -203,12 +203,10 @@ def build_show(
     db: Session,
     *,
     project_id: int | None = None,
+    task_id: int | None = None,
+    commit: bool = True,
 ) -> Show:
-    """把一次渲染结果写入爆款库。
-
-    单集按 video_id 幂等复用；项目报告传 project_id、video_id 留 NULL，
-    同一项目重复生成只更新同一行（SQLite 唯一索引允许多个 NULL）。
-    """
+    """把一次渲染结果写入爆款库，审核事务可统一提交报告与任务终态。"""
 
     cards = cards if isinstance(cards, dict) else {}
     meta = _data_card(video)
@@ -228,18 +226,13 @@ def build_show(
         or fallback_title
     )
 
-    if project_id is None:
-        show = db.execute(
-            select(Show).where(Show.video_id == video.id)
-        ).scalar_one_or_none()
-    else:
-        show = db.execute(
-            select(Show).where(Show.project_id == project_id)
-        ).scalar_one_or_none()
+    show = db.scalar(select(Show).where(Show.task_id == task_id)) if task_id is not None else None
     if show is None:
-        show = Show(video_id=None if project_id is not None else video.id)
+        show = Show(video_id=None if project_id is not None else video.id, task_id=task_id)
         db.add(show)
         db.flush()
+    if task_id is not None:
+        show.review_status = "approved"
 
     show.video_id = None if project_id is not None else video.id
     show.project_id = project_id
@@ -264,5 +257,8 @@ def build_show(
     db.add_all(_extract_cards(show.id, cards))
     db.add_all(_extract_hooks(show.id, cards))
     db.add_all(_extract_debts(show.id, cards))
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return show

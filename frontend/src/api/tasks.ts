@@ -7,13 +7,35 @@ export type TaskStage =
   | "preprocessing"
   | "analyzing"
   | "rendering"
+  | "awaiting_review"
+  | "awaiting_report_review"
   | "done"
   | "failed"
   | "canceled";
 
+export interface ProgressAnchor {
+  char_key: string;
+  desc: string;
+  ref_frame?: string;
+  video_id?: number;
+}
+
+/** Worker 落库的阶段明细，字段随阶段变化，页面按需读取。 */
+export interface ProgressDetail {
+  phase?: string;
+  message?: string;
+  ep?: number;
+  ep_total?: number;
+  done?: number;
+  total?: number;
+  video_id?: number;
+  anchors?: ProgressAnchor[];
+  [key: string]: unknown;
+}
+
 export interface Task {
   id: number;
-  video_id: number;
+  video_id: number | null;
   video_title: string;
   show_id: number | null;
   project_id: number | null;
@@ -23,16 +45,23 @@ export interface Task {
   progress: number;
   error: string | null;
   created_at: string;
+  status?: string;
+  progress_detail?: ProgressDetail | null;
 }
 
 export const taskKeys = {
   all: ["tasks"] as const,
   list: (archived: boolean) => ["tasks", "list", archived] as const,
+  detail: (id: number) => ["tasks", "detail", id] as const,
 };
 
 const TERMINAL_STAGES: readonly TaskStage[] = ["done", "failed", "canceled"];
 
 // 按非终态判断而不是写死预处理/拆解/渲染，后端新增中间阶段时徽标与按钮依旧正确
+export function isAwaitingTaskReview(task: Task): boolean {
+  return task.stage === "awaiting_review" || task.stage === "awaiting_report_review";
+}
+
 export function isActiveTask(task: Task): boolean {
   return !TERMINAL_STAGES.includes(task.stage);
 }
@@ -75,6 +104,17 @@ export function useCancelTask() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (taskId: number) => postJson<unknown>(`/tasks/${taskId}/cancel`),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: taskKeys.all });
+    },
+  });
+}
+
+export function useContinueTask() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    // 锚点确认后继续拆解：Worker 会从暂停点续跑，任务列表与详情都要刷新
+    mutationFn: (taskId: number) => postJson<unknown>(`/tasks/${taskId}/continue`),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: taskKeys.all });
     },

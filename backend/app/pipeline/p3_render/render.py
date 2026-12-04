@@ -12,6 +12,7 @@ from pathlib import Path
 from jinja2 import Environment
 
 from app.pipeline.p2_analyze.schemas import HOOK_CATEGORIES
+from app.pipeline.p3_render.ranking_source import clip_summary, fetch_series_summary
 
 DEFAULT_TEMPLATE_VERSION = "v1"
 
@@ -257,18 +258,14 @@ def _join_text(value) -> str | None:
     return None
 
 
-def _data_card(video, meta: dict) -> list[dict]:
-    title = str(getattr(video, "title", "") or meta.get("title") or "").strip()
-    account = _join_text(_pick(meta, ("author", "account", "uploader", "nickname", "unique_id")))
-    total_episodes = _join_text(
-        _pick(meta, ("total_episodes", "episode_count", "episode_total", "episodes"))
-    )
+def _meta_description(meta: dict) -> str | None:
+    return _join_text(_pick(meta, ("desc", "description", "caption", "synopsis")))
+
+
+def _data_card(video, meta: dict, summary: str | None = None) -> list[dict]:
     duration = _as_float(_pick(meta, ("duration_s", "duration")))
     if duration is None:
         duration = _as_float(getattr(video, "duration_s", None))
-    rhythm = _join_text(
-        _pick(meta, ("publish_rhythm", "upload_frequency", "publish_schedule"))
-    )
     plays = _join_text(
         _pick(meta, ("play_count", "plays", "view_count", "stats.play_count", "stats.playCount"))
     )
@@ -282,23 +279,21 @@ def _data_card(video, meta: dict) -> list[dict]:
         )
     )
     tags = _join_text(_pick(meta, ("tags", "hashtags", "tag", "challenges")))
-    production = _pick(meta, ("production_type", "is_ai", "ai_generated"))
-    if isinstance(production, bool):
-        production_text = "AI 生成" if production else "真人拍摄"
-    elif isinstance(production, str) and production.strip():
-        production_text = production.strip()
-    else:
-        production_text = None
+
+    description = summary or _meta_description(meta)
+    if not description:
+        video_meta = getattr(video, "meta_json", None)
+        if isinstance(video_meta, dict):
+            description = _meta_description(video_meta)
+    if description:
+        description = clip_summary(description)
 
     return [
-        {"label": "剧名", "value": title or "未公开"},
-        {"label": "账号", "value": account or "未公开"},
-        {"label": "总集数", "value": total_episodes or "未公开"},
+        {"label": "简介", "value": description or "未公开"},
         {
             "label": "单集时长",
             "value": f"{duration:.1f} 秒" if duration is not None else "未公开",
         },
-        {"label": "发布节奏", "value": rhythm or "未公开"},
         {
             "label": "播放量",
             "value": f"{plays}（平台公开计数）" if plays else "未公开",
@@ -306,7 +301,6 @@ def _data_card(video, meta: dict) -> list[dict]:
         {"label": "点赞", "value": f"{likes}（平台公开计数）" if likes else "未公开"},
         {"label": "收藏", "value": f"{collects}（平台公开计数）" if collects else "未公开"},
         {"label": "题材标签", "value": tags or "未公开"},
-        {"label": "制作类型", "value": production_text or "未公开"},
     ]
 
 
@@ -697,6 +691,8 @@ def _render_cards(
     ]
 
     title = str(getattr(video, "title", "") or meta.get("title") or "").strip() or "未命名视频"
+    # 榜单抓取有 1 小时缓存且失败静默返回 None，报告继续用元数据描述兜底。
+    summary = fetch_series_summary(title)
     context = {
         "title": title,
         "conclusions": _conclusions(
@@ -709,7 +705,7 @@ def _render_cards(
             engines=engines,
             partial=partial,
         ),
-        "data_card": _data_card(video, meta),
+        "data_card": _data_card(video, meta, summary),
         "beat_groups": beat_groups,
         "dropped_beats": dropped_beats,
         "hook_distribution": distribution,

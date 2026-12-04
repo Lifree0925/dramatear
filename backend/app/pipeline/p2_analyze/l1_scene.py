@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import base64
 import logging
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 MAX_FRAMES_PER_SCENE = 5
 HIGH_OPENING_SCENES = 3
+MAX_ANCHOR_REFS = 3
 
 
 @dataclass
@@ -104,14 +108,78 @@ def default_frames_dir(video_id) -> Path:
     return settings.data_dir / "work" / str(video_id) / "frames"
 
 
+def _load_anchor_frames(
+    anchors: list[dict], frames_dir: Path
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """加载锚点参照帧，每个角色最多 1 帧、总量封顶 3 帧以控制 token。
+
+    项目注册表的锚点携带 ref_video_id，参照帧属于来源视频目录；缺该字段
+    的本集锚点仍按当前集目录读取。同名帧按先到先得，保证本集锚点优先。
+    """
+
+    loaded: list[tuple[str, str]] = []
+    missing: list[str] = []
+    seen: set[str] = set()
+    for anchor in anchors:
+        if len(loaded) >= MAX_ANCHOR_REFS:
+            break
+        if not isinstance(anchor, dict):
+            continue
+        filename = Path(str(anchor.get("ref_frame") or "")).name
+        if not filename or filename in seen:
+            continue
+        seen.add(filename)
+        ref_video_id = anchor.get("ref_video_id")
+        if ref_video_id is not None:
+            path = default_frames_dir(ref_video_id) / filename
+        else:
+            path = frames_dir / filename
+        if not path.is_file():
+            missing.append(filename)
+            continue
+        try:
+            loaded.append((filename, _image_data_url(path.read_bytes(), path.suffix)))
+        except OSError as exc:
+            logger.warning("读取锚点参照帧失败 %s：%s", path, exc)
+            missing.append(filename)
+    return loaded, missing
+
+
+def _run_scene_task(
+    index: int,
+    client,
+    scene_id: str,
+    messages: list[dict],
+) -> tuple[int, SceneCard | None, str | None]:
+    """工作线程只返回结果元组，不触碰共享 warnings；合并交给主线程。"""
+
+    try:
+        card = chat_card(client, messages, SceneCard, context=f"{scene_id} 场景卡")
+    except (ProviderError, CardValidationError) as exc:
+        return index, None, str(exc)
+    return index, card, None
+
+
 def run_l1(
     episode: dict,
     *,
     client,
     video_id,
     frames_dir: Path | None = None,
+    anchors: list[dict] | None = None,
+    on_scene_done: Callable[[int, int], None] | None = None,
+    review_notes: list[dict] | None = None,
 ) -> L1Outcome:
-    """逐场景调用视觉模型；任何「无帧/视觉不可用」都返回 skipped 而不是抛错。"""
+    """逐场景调用视觉模型；任何「无帧/视觉不可用」都返回 skipped 而不是抛错。
+
+    anchors 为角色锚点库（char_key/desc/ref_frame，项目注册表条目可带
+    ref_video_id 指向来源视频）；参照帧缺失只记 warning，不影响该场景原有的
+    L1 观察。review_notes 是本集打回意见（[{scene_id, note}]）：命中场景在
+    既有消息末尾追加一条意见，未命中场景的消息保持不变。
+
+    帧加载与消息组装先串行完成，再按 settings.l1_concurrency 并发调用模型：
+    单场景 40-90 秒的思考耗时下，串行跑完一集要 5-7 分钟。
+    """
 
     scenes = select_l1_scenes(episode)
     if not scenes:
@@ -125,9 +193,29 @@ def run_l1(
     source = _subtitle_source(episode)
     asr_pending = bool(episode.get("asr_pending_review"))
 
-    cards: list[SceneCard] = []
+    notes_by_scene: dict[str, str] = {}
+    for note in review_notes or []:
+        if not isinstance(note, dict):
+            continue
+        scene_id = str(note.get("scene_id") or "")
+        text = str(note.get("note") or "").strip()
+        if scene_id and text:
+            notes_by_scene[scene_id] = text
+
     warnings: list[str] = []
     frames_available = False
+    anchor_images: list[tuple[str, str]] = []
+    if anchors:
+        anchor_images, anchor_missing = _load_anchor_frames(anchors, frames_root)
+        if anchor_missing:
+            warnings.append(f"角色锚点参照帧缺失：{', '.join(anchor_missing)}")
+        if not anchor_images:
+            # 参照图全部不可用时不能连文字锚点一起丢，否则跨场景认人直接退化
+            warnings.append("角色锚点参照帧均不可用，L1 已降级为纯文本锚点")
+
+    # 本地帧读取没有并发收益，先串行完成并保留逐场景缺失告警；
+    # 同时让工作线程只做纯模型调用，不共享文件与 warnings 状态。
+    prepared: list[tuple[str, list[dict]]] = []
     for scene in scenes:
         scene_id = str(scene.get("id") or "")
         frames, missing = load_scene_frames(scene, frames_root)
@@ -137,26 +225,74 @@ def run_l1(
             warnings.append(f"{scene_id} 无可用帧，已跳过 L1 观察")
             continue
         frames_available = True
-
         messages = build_l1_messages(
             scene,
             frames,
             ep=ep,
             subtitle_source=source,
             asr_pending_review=asr_pending,
+            anchors=anchors or None,
+            anchor_frames=anchor_images or None,
         )
-        try:
-            card = chat_card(client, messages, SceneCard, context=f"{scene_id} 场景卡")
-        except (ProviderError, CardValidationError) as exc:
+        note = notes_by_scene.get(scene_id)
+        if note:
+            # 意见只追加在最后，避免打乱参照帧/场景帧的既有顺序。
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"人工审核意见：{note}。请重新观察本场景，"
+                        "按该意见修正画面描述与人物识别。"
+                    ),
+                }
+            )
+        prepared.append((scene_id, messages))
+
+    workers = settings.l1_concurrency if settings.l1_concurrency > 0 else 1
+    workers = min(workers, len(prepared))
+    results: list[tuple[int, SceneCard | None, str | None]] = []
+    if workers <= 1:
+        # 单场景或显式关闭并发时不承担线程池开销
+        for index, (scene_id, messages) in enumerate(prepared):
+            results.append(_run_scene_task(index, client, scene_id, messages))
+            if on_scene_done is not None:
+                on_scene_done(index + 1, len(prepared))
+    else:
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(_run_scene_task, index, client, scene_id, messages)
+                for index, (scene_id, messages) in enumerate(prepared)
+            ]
+            # 完成顺序取决于响应快慢，组装前必须按提交序号恢复场景顺序；
+            # 进度回调也只在主线程按完成数触发，避免工作线程共享状态。
+            completed = 0
+            for future in as_completed(futures):
+                results.append(future.result())
+                completed += 1
+                if on_scene_done is not None:
+                    on_scene_done(completed, len(prepared))
+        results.sort(key=lambda item: item[0])
+        logger.info(
+            "L1 场景并发完成：场景数=%d 并发度=%d 耗时=%.1fs",
+            len(prepared),
+            workers,
+            time.monotonic() - started,
+        )
+
+    cards: list[SceneCard] = []
+    for index, card, error in results:
+        scene_id = prepared[index][0]
+        if error is not None:
             # 第一张卡就失败通常意味着端点不支持图片输入或服务不可用；
-            # 后续场景失败多为模型输出间歇性波动，跳过该场景继续，不中止整集。
+            # 与串行版一致整体跳过；后续场景失败跳过该场景继续，不中止整集。
             if not cards:
                 return L1Outcome(
                     skipped=True,
-                    reason=f"L1 视觉模型不可用，已跳过画面分析：{exc}",
+                    reason=f"L1 视觉模型不可用，已跳过画面分析：{error}",
                     warnings=warnings,
                 )
-            warnings.append(f"{scene_id} L1 失败已跳过：{exc}")
+            warnings.append(f"{scene_id} L1 失败已跳过：{error}")
             continue
         cards.append(card)
 

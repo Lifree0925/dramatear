@@ -2,7 +2,7 @@
 # PyInstaller one-file 构建：单文件自包含，直接作为 Tauri externalBin 分发
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 hiddenimports = collect_submodules("sqlalchemy.dialects.sqlite") + [
     "multipart",
@@ -15,7 +15,11 @@ hiddenimports = collect_submodules("sqlalchemy.dialects.sqlite") + [
     "uvicorn.protocols.http.auto",
     "uvicorn.protocols.websockets.auto",
     "uvicorn.lifespan.on",
-] + collect_submodules("yt_dlp")
+] + collect_submodules("yt_dlp") + collect_submodules("playwright")
+
+# Windows 运行时用系统 Edge（channel="msedge"），避免把 Chromium 打进安装包；
+# Playwright 自带的 Node 驱动必须随包分发，否则打包后启动浏览器会报错。
+_playwright_datas = collect_data_files("playwright", includes=["driver/**"])
 
 # ffmpeg 随包分发：用户机器不应要求预装 ffmpeg。
 # 目标目录保持 binaries/win 与开发目录一致，find_ffmpeg 才能在 _MEIPASS 下按同一相对路径命中。
@@ -30,7 +34,12 @@ a = Analysis(
     ["app/main.py"],
     pathex=[],
     binaries=[],
-    datas=[("migrations", "migrations"), ("alembic.ini", "."), (str(_ffmpeg), "binaries/win")],
+    datas=[
+        ("migrations", "migrations"),
+        ("alembic.ini", "."),
+        (str(_ffmpeg), "binaries/win"),
+        *_playwright_datas,
+    ],
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],

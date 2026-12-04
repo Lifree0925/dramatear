@@ -1,0 +1,157 @@
+/** 热播榜 API：TikTok 短剧美国榜、选集与下载任务进度。 */
+
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { getJson, postJson } from "./client";
+
+const TRENDING_STALE_TIME = 5 * 60_000;
+const JOB_POLL_MS = 1000;
+
+export interface TrendingDrama {
+  rank: number;
+  drama_id: string;
+  title: string;
+  episodes: number;
+  plays: number;
+  plays_label: string;
+  themes: string[];
+  themes_zh?: string[];
+  cover: string;
+  author: string;
+  author_unique_id: string;
+  first_item_id: string;
+}
+
+export interface TrendingListPayload {
+  fetched_at: string;
+  updated_label: string | null;
+  from_cache: boolean;
+  items: TrendingDrama[];
+}
+
+export interface TrendingEpisode {
+  ep: number;
+  item_id: string;
+  title: string;
+}
+
+export interface TrendingEpisodesPayload {
+  episodes: TrendingEpisode[];
+  fallback: boolean;
+}
+
+export interface DownloadEpisodeInput {
+  ep: number;
+  item_id: string;
+  author_unique_id: string;
+}
+
+export interface StartTrendingDownloadPayload {
+  drama_id: string;
+  title: string;
+  episodes: DownloadEpisodeInput[];
+  // 下载前先建项目，任务完成后剧集直接归属该项目
+  project_id?: number;
+}
+
+export type DownloadItemStatus = "pending" | "downloading" | "done" | "failed";
+export type DownloadJobStatus = "running" | "done" | "failed";
+
+export interface DownloadJobItem {
+  ep: number;
+  status: DownloadItemStatus;
+  error: string | null;
+  video_id: number | null;
+}
+
+export interface DownloadJob {
+  job_id: string;
+  status: DownloadJobStatus;
+  total: number;
+  done: number;
+  items: DownloadJobItem[];
+}
+
+export const trendingKeys = {
+  shortdrama: ["trending", "shortdrama"] as const,
+  episodes: (dramaId: string, firstItemId: string, authorUniqueId: string) =>
+    [
+      "trending",
+      "shortdrama",
+      dramaId,
+      "episodes",
+      firstItemId,
+      authorUniqueId,
+    ] as const,
+  downloadJob: (jobId: string) => ["trending", "download", jobId] as const,
+};
+
+export function useTrendingDramas() {
+  return useQuery({
+    queryKey: trendingKeys.shortdrama,
+    queryFn: () => getJson<TrendingListPayload>("/trending/shortdrama"),
+    staleTime: TRENDING_STALE_TIME,
+  });
+}
+
+export function useRefreshTrending() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    // 刷新请求与首屏共用 queryKey，结果直接写回缓存，页面无需再发一次普通 GET
+    mutationFn: () =>
+      getJson<TrendingListPayload>("/trending/shortdrama?refresh=true"),
+    onSuccess: (data) => {
+      queryClient.setQueryData(trendingKeys.shortdrama, data);
+      void queryClient.invalidateQueries({
+        queryKey: trendingKeys.shortdrama,
+        refetchType: "none",
+      });
+    },
+  });
+}
+
+export function useTrendingEpisodes(drama: TrendingDrama | null) {
+  const dramaId = drama?.drama_id ?? "";
+  const firstName = drama?.first_item_id ?? "";
+  const authorId = drama?.author_unique_id ?? "";
+  return useQuery({
+    queryKey: trendingKeys.episodes(dramaId, firstName, authorId),
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (firstName) params.set("first_item_id", firstName);
+      if (authorId) params.set("author_unique_id", authorId);
+      const search = params.toString();
+      return getJson<TrendingEpisodesPayload>(
+        `/trending/shortdrama/${encodeURIComponent(dramaId)}/episodes${
+          search ? `?${search}` : ""
+        }`,
+      );
+    },
+    enabled: drama !== null,
+    // 同一部剧的选集在弹窗关闭后保留，重复打开不再等待接口
+    staleTime: TRENDING_STALE_TIME,
+    gcTime: 30 * 60_000,
+  });
+}
+
+export function useStartTrendingDownload() {
+  return useMutation({
+    mutationFn: (payload: StartTrendingDownloadPayload) =>
+      postJson<{ job_id: string }>("/trending/download", payload),
+  });
+}
+
+export function useDownloadJob(jobId: string | null) {
+  return useQuery({
+    queryKey: trendingKeys.downloadJob(jobId ?? ""),
+    queryFn: () =>
+      getJson<DownloadJob>(`/trending/download/${encodeURIComponent(jobId ?? "")}`),
+    enabled: jobId !== null,
+    // 任务结束后停止轮询，避免弹窗停留时继续请求
+    refetchInterval: (query) => {
+      const job = query.state.data;
+      return job && (job.status === "done" || job.status === "failed")
+        ? false
+        : JOB_POLL_MS;
+    },
+  });
+}

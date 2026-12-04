@@ -1,4 +1,4 @@
-"""爆款库主表：一部剧一条记录，承载数据卡与最终报告。"""
+"""爆款库主表：承载各次拆解的数据卡与最终报告。"""
 
 from datetime import datetime
 
@@ -11,9 +11,7 @@ from app.core.database import Base
 class Show(Base):
     """拆解入库的剧集。
 
-    video_id 唯一：同一视频重复生成报告只更新本行，不新建剧。
-    多集项目报告没有单一视频，video_id 为 NULL，归属记在 project_id；
-    SQLite 的 UNIQUE 允许多个 NULL，因此项目报告共用同一唯一索引不冲突。
+    同一视频或项目的多次拆解保留各自的报告。
     report_json 保存全量卡片与报告结构化数据，供后续抽检与二次分析。
     """
 
@@ -22,13 +20,16 @@ class Show(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     video_id: Mapped[int | None] = mapped_column(
         ForeignKey("videos.id", ondelete="CASCADE"),
-        unique=True,
         index=True,
         nullable=True,
     )
-    # 多集报告按项目幂等复用；单集报告保持 NULL
+    # 多集报告没有单一视频；单集报告保持 project_id 为 NULL
     project_id: Mapped[int | None] = mapped_column(
         ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
+    task_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, unique=True, index=True
     )
 
     title: Mapped[str] = mapped_column(String(500), default="", server_default="")

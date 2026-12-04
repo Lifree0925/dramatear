@@ -31,6 +31,7 @@ class Task(Base):
     """
 
     __tablename__ = "tasks"
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     # 项目任务没有单一视频，video_id 为 NULL，归属记在 project_id
@@ -52,7 +53,7 @@ class Task(Base):
     )
     # preprocessing | analyzing | rendering | done | failed | canceled
     stage: Mapped[str] = mapped_column(
-        String(20), default="preprocessing", server_default="preprocessing"
+        String(32), default="preprocessing", server_default="preprocessing"
     )
     # 0-100；进入某阶段先写阶段起点，完成后再写阶段终点
     progress: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -60,6 +61,18 @@ class Task(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     config_snapshot_json: Mapped[dict] = mapped_column(
+        JSON, default=dict, server_default="{}"
+    )
+    # 执行期实时明细（阶段/集号/场景计数等），由 Worker 轮询写入、前端轮询展示；
+    # 与 progress 的 0-100 粗进度互补，任务结束后保留最后一次快照。
+    progress_detail_json: Mapped[dict] = mapped_column(
+        JSON, default=dict, server_default="{}"
+    )
+
+    review_json: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # 审核打回意见清单；Worker 重跑对应集/场景时作为提示词注入，用完即清空，
+    # 避免影响后续普通重跑。
+    repair_json: Mapped[dict] = mapped_column(
         JSON, default=dict, server_default="{}"
     )
 

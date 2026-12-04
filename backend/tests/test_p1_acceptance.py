@@ -489,7 +489,8 @@ def test_c8c_server_error_retries_then_caller_degrades(
     result = preprocess_mod.preprocess_video(video, force=True, db=session)
 
     assert len(server.requests) == 6, "编排层应走同一套 3 次重试"
-    assert result["asr_missing"] is False
+    # ASR 调用失败与缺配置同语义：台词通道没产出即标 missing
+    assert result["asr_missing"] is True
     assert any("ASR 转写失败" in warning for warning in result["warnings"])
     assert result["subtitle_sources"] == []
     assert result["coverage"] == 0.0
@@ -531,7 +532,7 @@ def test_c8d_slow_server_times_out_and_caller_survives(
     started = time.monotonic()
     result = preprocess_mod.preprocess_video(video, force=True, db=_settings_session())
     assert time.monotonic() - started < 6.0
-    assert result["asr_missing"] is False
+    assert result["asr_missing"] is True
     assert any("ASR 转写失败" in warning for warning in result["warnings"])
     assert (data_dir / "work" / "9003" / "episodes.json").is_file()
 

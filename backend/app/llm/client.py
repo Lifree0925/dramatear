@@ -146,9 +146,9 @@ class LLMClient:
             "messages": _with_schema_instruction(messages, schema.__name__),
             "temperature": temperature,
             "response_format": {"type": "json_object"},
-            # thinking 类模型（如 GLM-5.3 系列）的推理过程也计入输出预算，
-            # 上限不足会截断出空 content（finish_reason=length）
-            "max_tokens": 16384,
+            # thinking 类模型（如 GLM-5.3 系列）的推理过程也计入输出预算；
+            # L3/L4 多集聚合输入长、输出长，16384 实测仍会被思考吃穿截断
+            "max_tokens": 32768,
         }
         retries = max(0, max_retries)
 

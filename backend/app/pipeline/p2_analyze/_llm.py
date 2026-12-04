@@ -39,8 +39,13 @@ def chat_card(
     *,
     temperature: float = 0.0,
     context: str = "",
+    timeout: float | None = None,
 ) -> CardT:
-    """调用模型并返回校验后的卡片实例；最多尝试两次。"""
+    """调用模型并返回校验后的卡片实例；最多尝试两次。
+
+    timeout 供 L3/L4 这类大输入层单独放宽：多集聚合时模型思考时间明显
+    长于单场景，沿用默认 300s 会被误判为服务超时。
+    """
 
     last_error: Exception | None = None
     current_messages = messages
@@ -48,7 +53,11 @@ def chat_card(
     # 显著降低单场景失败率；L1 失败已有跳过兜底，重试成本可控
     for attempt in range(3):
         try:
-            raw = client.chat_json(current_messages, model, temperature=temperature)
+            # None 表示沿用 Provider 默认超时，不能把 None 透传成无限等待
+            extra = {} if timeout is None else {"timeout": timeout}
+            raw = client.chat_json(
+                current_messages, model, temperature=temperature, **extra
+            )
             if isinstance(raw, model):
                 return raw
             return model.model_validate(raw)

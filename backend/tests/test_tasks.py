@@ -6,7 +6,6 @@ import json
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -123,28 +122,15 @@ def _fake_pipeline(monkeypatch, *, calls: list[str], analyze_error: Exception | 
         _prepare_episodes(video.id)
         return {"ep": 1, "scenes": []}
 
-    def fake_analyze(video, db):
+    def fake_analyze(video, db, *, progress=None, review_gate=None, review_notes=None):
         calls.append("analyze")
         if analyze_error is not None:
             raise analyze_error
         _write_cards(video.id)
         return {"l2_count": 1}
 
-    def fake_render(video, cards, meta, partial, *, template_text=None):
-        calls.append("render")
-        return "# 测试报告"
-
-    def fake_build_show(video, cards, report, db):
-        calls.append("build")
-        return SimpleNamespace(id=1)
-
     monkeypatch.setattr(worker_mod, "preprocess_video", fake_preprocess)
     monkeypatch.setattr(worker_mod, "analyze_video", fake_analyze)
-    monkeypatch.setattr(worker_mod, "render_report", fake_render)
-    monkeypatch.setattr(worker_mod, "build_show", fake_build_show)
-    monkeypatch.setattr(
-        worker_mod, "ensure_default_template", lambda db: SimpleNamespace(render_template="")
-    )
 
 
 def _read_task(session_factory, task_id: int) -> Task:
@@ -158,7 +144,7 @@ def _read_task(session_factory, task_id: int) -> Task:
 # ---------- 状态机流转 ----------
 
 
-def test_worker_runs_pipeline_to_done(engine, session_factory, monkeypatch) -> None:
+def test_worker_runs_pipeline_to_report_review(engine, session_factory, monkeypatch) -> None:
     _add_video(engine, status="downloaded")
     task_id = _add_task(engine)
     calls: list[str] = []
@@ -167,13 +153,13 @@ def test_worker_runs_pipeline_to_done(engine, session_factory, monkeypatch) -> N
     assert TaskWorker(session_factory=session_factory).run_once() is True
 
     task = _read_task(session_factory, task_id)
-    assert (task.status, task.stage, task.progress, task.error) == ("done", "done", 100, None)
+    assert (task.status, task.stage, task.progress, task.error) == ("waiting", "awaiting_report_review", 85, None)
     with session_factory() as db:
         assert db.get(Video, 1).status == "preprocessed"
-    assert calls == ["preprocess", "analyze", "render", "build"]
+    assert calls == ["preprocess", "analyze"]
 
 
-def test_worker_done_writes_report_into_shows(engine, session_factory, monkeypatch) -> None:
+def test_worker_never_writes_a_report_before_approval(engine, session_factory, monkeypatch) -> None:
     _add_video(engine, status="downloaded")
     task_id = _add_task(engine)
 
@@ -181,21 +167,24 @@ def test_worker_done_writes_report_into_shows(engine, session_factory, monkeypat
         _prepare_episodes(video.id)
         return {"ep": 1, "scenes": []}
 
-    def fake_analyze(video, db):
+    def fake_analyze(video, db, *, progress=None, review_gate=None, review_notes=None):
         _write_cards(video.id)
         return {"l2_count": 1}
 
     monkeypatch.setattr(worker_mod, "preprocess_video", fake_preprocess)
     monkeypatch.setattr(worker_mod, "analyze_video", fake_analyze)
 
-    # render_report / build_show 走真实能力层，验证 done 后报告自动入库
-    TaskWorker(session_factory=session_factory).run_once()
+    worker = TaskWorker(session_factory=session_factory)
+    assert worker.run_once() is True
+    worker._requeue_waiting()
 
-    assert _read_task(session_factory, task_id).status == "done"
+    task = _read_task(session_factory, task_id)
+    assert task.status == "waiting"
+    assert task.stage == "awaiting_report_review"
+    assert task.review_json
+    assert worker.run_once() is False
     with session_factory() as db:
-        show = db.execute(select(Show).where(Show.video_id == 1)).scalar_one()
-        assert show.report_md.startswith("# ")
-        assert show.partial is True
+        assert db.scalar(select(Show)) is None
 
 
 def test_configuration_error_marks_task_failed_with_chinese_hint(
@@ -333,25 +322,17 @@ def test_worker_uses_snapshot_after_settings_changed(
 
     seen: list[tuple[str, str]] = []
 
-    def fake_analyze(video, db):
+    def fake_analyze(video, db, *, progress=None, review_gate=None, review_notes=None):
         # db 是快照伪 Session：读到的必须是任务创建时的配置
         seen.append((resolve_layer(db, "L2").base_url, resolve_layer(db, "L1").api_key))
         _write_cards(video.id)
         return {"l2_count": 1}
 
     monkeypatch.setattr(worker_mod, "analyze_video", fake_analyze)
-    monkeypatch.setattr(worker_mod, "render_report", lambda *a, **k: "# 报告")
-    monkeypatch.setattr(
-        worker_mod, "build_show", lambda *a, **k: SimpleNamespace(id=1)
-    )
-    monkeypatch.setattr(
-        worker_mod, "ensure_default_template", lambda db: SimpleNamespace(render_template="")
-    )
-
     TaskWorker(session_factory=session_factory).run_once()
 
     assert seen == [("https://old.example/v1", "old-vision-key")]
-    assert _read_task(session_factory, task_id).status == "done"
+    assert _read_task(session_factory, task_id).status == "waiting"
 
 
 # ---------- 断点恢复 ----------
@@ -374,17 +355,17 @@ def test_worker_resumes_running_task_from_artifacts(
         status = None
         while time.time() < deadline:
             status = _read_task(session_factory, task_id).status
-            if status == "done":
+            if status == "waiting":
                 break
             time.sleep(0.02)
-        assert status == "done"
+        assert status == "waiting"
     finally:
         worker.stop()
 
     # 预处理产物已在盘上，续跑时直接进入分析
-    assert calls == ["analyze", "render", "build"]
+    assert calls == ["analyze"]
     task = _read_task(session_factory, task_id)
-    assert (task.stage, task.progress) == ("done", 100)
+    assert (task.stage, task.progress) == ("awaiting_report_review", 85)
 
 
 def test_worker_skips_canceled_task(engine, session_factory, monkeypatch) -> None:
@@ -437,9 +418,11 @@ def test_create_task_contract_and_duplicate_409(engine) -> None:
         "project_id",
         "archived",
         "show_id",
+        "status",
         "stage",
         "stage_label",
         "progress",
+        "progress_detail",
         "error",
         "created_at",
     }

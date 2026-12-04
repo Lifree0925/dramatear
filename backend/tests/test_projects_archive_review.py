@@ -28,7 +28,6 @@ from app.models.project import Project
 from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
-from app.pipeline.p4_library.library import build_show
 
 
 @pytest.fixture()
@@ -350,35 +349,34 @@ def _add_show(engine, video_id: int = 1, review_status: str = "pending") -> int:
         return show.id
 
 
-def test_build_show_defaults_pending_and_list_filters(engine) -> None:
+def test_legacy_pending_report_requires_task_review(engine) -> None:
     _add_video(engine)
     with Session(engine) as db:
-        video = db.get(Video, 1)
-        show = build_show(video, {}, "report", db)
-        assert show.review_status == "pending"
-        show_id = show.id
+        task = Task(video_id=1, status="waiting", stage="awaiting_report_review")
+        db.add(task)
+        db.flush()
+        show = Show(video_id=1, task_id=task.id, title="待审报告")
+        db.add(show)
+        db.commit()
+        task_id, show_id = task.id, show.id
 
     client = _client(engine)
-    assert client.get("/api/shows").json() == []
-
-    pending = client.get("/api/shows", params={"status": "pending"}).json()
-    assert [row["id"] for row in pending] == [show_id]
-    assert pending[0]["review_status"] == "pending"
-
-    all_rows = client.get("/api/shows", params={"status": "all"}).json()
-    assert [row["id"] for row in all_rows] == [show_id]
-
+    for status in ("pending", "approved", "all"):
+        assert client.get("/api/shows", params={"status": status}).json() == []
     invalid = client.get("/api/shows", params={"status": "draft"})
     assert invalid.status_code == 422
-    assert invalid.json()["detail"] == "status 只能是 approved、pending 或 all"
 
-    detail = client.get(f"/api/shows/{show_id}").json()
-    assert detail["review_status"] == "pending"
+    for method, suffix in (("GET", ""), ("POST", "/approve"), ("POST", "/reject")):
+        response = client.request(method, f"/api/shows/{show_id}{suffix}")
+        assert response.status_code == 409
+        assert response.json()["detail"]["task_id"] == task_id
+    with Session(engine) as db:
+        assert db.get(Show, show_id).review_status == "pending"
 
 
 def test_approve_show_is_idempotent_and_enters_library(engine) -> None:
     _add_video(engine)
-    show_id = _add_show(engine)
+    show_id = _add_show(engine, review_status="approved")
     client = _client(engine)
 
     approved = client.post(f"/api/shows/{show_id}/approve")
@@ -399,7 +397,7 @@ def test_approve_show_is_idempotent_and_enters_library(engine) -> None:
 
 def test_reject_show_deletes_children_and_keeps_work_files(engine, tmp_path) -> None:
     _add_video(engine)
-    show_id = _add_show(engine)
+    show_id = _add_show(engine, review_status="approved")
     with Session(engine) as db:
         db.add(Card(show_id=show_id, layer="L2", card_index=0, data_json={"a": 1}))
         db.add(Hook(show_id=show_id, ep=1, category="反转", strength=4))

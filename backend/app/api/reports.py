@@ -1,86 +1,30 @@
-"""P3/P4 接口：生成拆解报告并入库，以及爆款库列表/详情/检索。
-
-生成端点用同步 def，长任务交给线程池；卡片缺失时自动补跑 P2，
-模型未配置按契约返回 409 中文提示，便于前端跳转设置页。
-"""
+"""爆款库报告列表、详情、检索及旧接口兼容。"""
 
 from __future__ import annotations
-
-import json
-import logging
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import Text, cast, delete, or_, select
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.database import get_db
 from app.models.card import Card
 from app.models.debt import Debt
 from app.models.hook import Hook
 from app.models.show import Show
+from app.models.task import Task
 from app.models.video import Video
-from app.pipeline.p2_analyze.analyze import (
-    AnalyzeInputError,
-    ConfigurationError,
-    ProviderError,
-    analyze_video,
-)
 from app.pipeline.p2_analyze.schemas import HOOK_CATEGORIES
-from app.pipeline.p3_render.render import (
-    DEFAULT_REPORT_TEMPLATE,
-    load_cards,
-    render_report,
-)
-from app.pipeline.p4_library.library import build_show, ensure_default_template
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["reports"])
 
 _HOOK_ORDER = {category: index for index, category in enumerate(HOOK_CATEGORIES)}
 
 
-def _cards_dir(video_id: int) -> Path:
-    return settings.data_dir / "work" / str(video_id) / "cards"
-
-
-def _cards_ready(video_id: int) -> bool:
-    """L2 集卡是报告的最小可用产物；只有 L1 残片时仍视为未拆解完成。"""
-
-    return (_cards_dir(video_id) / "l2.json").is_file()
-
-
-def _episode_info(video_id: int) -> dict:
-    path = settings.data_dir / "work" / str(video_id) / "episodes.json"
-    if not path.is_file():
-        return {}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-
-def _report_meta(video: Video, episode: dict) -> dict:
-    meta = dict(video.meta_json) if isinstance(video.meta_json, dict) else {}
-    meta["title"] = str(video.title or meta.get("title") or "").strip()
-    meta["duration_s"] = video.duration_s
-    if episode:
-        meta["subtitle_sources"] = episode.get("subtitle_sources") or []
-        meta["coverage_level"] = episode.get("coverage_level")
-        meta["asr_pending_review"] = bool(episode.get("asr_pending_review"))
-        meta["ep"] = episode.get("ep")
-    return meta
-
-
-def _partial(cards: dict) -> bool:
-    for layer in ("l4", "l3"):
-        payload = cards.get(layer)
-        if isinstance(payload, dict) and isinstance(payload.get("partial"), bool):
-            return payload["partial"]
-    return True
+def _review_required(task_id: int | None) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={"task_id": task_id, "message": "报告须在拆解任务中审核通过后生成"},
+    )
 
 
 def _like_pattern(keyword: str) -> str:
@@ -163,6 +107,7 @@ def _summary(show: Show, hook_categories: list[str], engines: list[str]) -> dict
         "account": show.account,
         # 单集报告为 NULL；项目报告用它区分归属与前端跳转
         "project_id": show.project_id,
+        "video_id": show.video_id,
         "partial": bool(show.partial),
         "review_status": show.review_status,
         "hook_categories": hook_categories,
@@ -177,57 +122,27 @@ def generate_report(video_id: int, db: Session = Depends(get_db)) -> dict:
     if video is None:
         raise HTTPException(status_code=404, detail="视频不存在")
 
-    if not _cards_ready(video_id):
-        try:
-            analyze_video(video, db)
-        except ConfigurationError as exc:
-            logger.warning("报告生成被拒绝：模型配置不可用（%s）", exc)
-            raise HTTPException(status_code=409, detail="请先在设置页配置模型服务") from exc
-        except AnalyzeInputError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except ProviderError as exc:
-            raise HTTPException(status_code=502, detail=f"模型服务调用失败：{exc}") from exc
-
-    cards = load_cards(_cards_dir(video_id))
-    if not isinstance(cards.get("l2"), (dict, list)) or not cards.get("l2"):
-        raise HTTPException(
-            status_code=409,
-            detail="拆解未产出可用卡片，请检查预处理结果与模型配置后重试",
-        )
-
-    episode = _episode_info(video_id)
-    meta = _report_meta(video, episode)
-    partial = _partial(cards)
-    template = ensure_default_template(db)
-    report = render_report(
-        video,
-        cards,
-        meta,
-        partial,
-        template_text=template.render_template or DEFAULT_REPORT_TEMPLATE,
+    task_id = db.scalar(
+        select(Task.id)
+        .where(Task.video_id == video_id, Task.stage == "awaiting_report_review")
+        .order_by(Task.id.desc())
+        .limit(1)
     )
-    show = build_show(video, cards, report, db)
-    return {
-        "show_id": show.id,
-        "report": show.report_md,
-        "partial": bool(show.partial),
-        "title": show.title,
-    }
+    raise _review_required(task_id)
 
 
 @router.get("/api/shows")
 def list_shows(
     q: str | None = None, status: str = "approved", db: Session = Depends(get_db)
 ) -> list[dict]:
-    # 默认只给已入库的爆款库；status=pending 查报告过渡层，status=all 查全部
     if status not in ("approved", "pending", "all"):
         raise HTTPException(
             status_code=422, detail="status 只能是 approved、pending 或 all"
         )
+    if status == "pending":
+        return []
     keyword = (q or "").strip()
-    statement = select(Show)
-    if status != "all":
-        statement = statement.where(Show.review_status == status)
+    statement = select(Show).where(Show.review_status == "approved")
     if keyword:
         show_ids = _search_show_ids(db, keyword)
         if not show_ids:
@@ -248,8 +163,15 @@ def get_show(show_id: int, db: Session = Depends(get_db)) -> dict:
     show = db.get(Show, show_id)
     if show is None:
         raise HTTPException(status_code=404, detail="爆款库记录不存在")
+    if show.review_status != "approved":
+        raise _review_required(show.task_id)
+    task = db.get(Task, show.task_id) if show.task_id is not None else None
+    review = task.review_json if task is not None else None
     return {
         "id": show.id,
+        "task_id": (show.report_json or {}).get("review_task_id", show.task_id),
+        "video_id": show.video_id,
+        "has_review": bool(isinstance(review, dict) and review.get("items")),
         "title": show.title,
         "account": show.account,
         "project_id": show.project_id,
@@ -269,8 +191,7 @@ def approve_show(show_id: int, db: Session = Depends(get_db)) -> dict:
 
     # 幂等：重复审核通过不报错，前端双击或重试都安全
     if show.review_status != "approved":
-        show.review_status = "approved"
-        db.commit()
+        raise _review_required(show.task_id)
     return {"id": show.id, "review_status": "approved"}
 
 
@@ -279,6 +200,9 @@ def reject_show(show_id: int, db: Session = Depends(get_db)) -> Response:
     show = db.get(Show, show_id)
     if show is None:
         raise HTTPException(status_code=404, detail="爆款库记录不存在")
+
+    if show.review_status != "approved":
+        raise _review_required(show.task_id)
 
     # 模型没有定义 relationship cascade，这里显式清理从属行，避免残留孤儿数据
     db.execute(delete(Card).where(Card.show_id == show.id))

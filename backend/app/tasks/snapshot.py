@@ -34,6 +34,11 @@ def capture_model_snapshot(db: Session) -> dict:
         "model_name": _text(row.default_model_name) if row is not None else "",
         # 深拷贝：快照不能再引用设置行的可变 JSON 对象
         "layer_overrides": copy.deepcopy(overrides if isinstance(overrides, dict) else {}),
+        # 锚点确认开关属于任务执行语义，和模型配置一样按任务创建时固化，
+        # 避免跑到一半改设置导致同一任务前后集行为不一致。
+        "anchor_review": bool(getattr(row, "anchor_review", False))
+        if row is not None
+        else False,
     }
 
 
@@ -80,6 +85,8 @@ class SnapshotSettingsSession:
             asr_api_key="",
             asr_model_name="",
             layer_overrides=copy.deepcopy(overrides if isinstance(overrides, dict) else {}),
+            # analyze 通过 db.get(ModelSettings, 1) 读取开关，快照必须带同名字段
+            anchor_review=bool(snapshot.get("anchor_review", False)),
         )
 
     def get(self, entity, ident=None, **_kwargs):

@@ -1,3 +1,4 @@
+import { backendConnection } from "./backendConnection";
 /** 视频叙事与任务状态在列表中的通用展示逻辑。 */
 
 import type { Task } from "../api/tasks";
@@ -20,4 +21,15 @@ export function latestTaskFor(tasks: Task[], videoId: number): Task | null {
       task.video_id === videoId && (latest === null || task.id > latest.id) ? task : latest,
     null,
   );
+}
+
+/** 媒体资源 URL：<img>/<video> 无法附加自定义请求头，令牌改由 query 传递。 */
+export function mediaUrl(path: string): string {
+  const base = path.startsWith("/api/")
+    ? path
+    : `/api${path.startsWith("/") ? path : `/${path}`}`;
+  const url = backendConnection.origin + base;
+  if (!backendConnection.token) return url;
+  const join = base.includes("?") ? "&" : "?";
+  return `${url}${join}token=${encodeURIComponent(backendConnection.token)}`;
 }

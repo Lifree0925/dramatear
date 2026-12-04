@@ -22,6 +22,10 @@ router = APIRouter(tags=["projects"])
 
 MAX_EPISODES = 10
 
+# Worker 的领取集合不含 waiting（暂停任务不能被重新领取），
+# 但「同项目已有进行中任务」的保护必须把等待确认也算进去。
+_IN_PROGRESS_TASK_STATUSES = (*ACTIVE_STATUSES, "waiting")
+
 
 class ProjectCreate(BaseModel):
     # 缺省为空串，由接口统一返回中文 422，避免前端拿到英文校验错误
@@ -132,7 +136,7 @@ def create_project_analyze_task(
 
     active = db.execute(
         select(Task.id)
-        .where(Task.project_id == project.id, Task.status.in_(ACTIVE_STATUSES))
+        .where(Task.project_id == project.id, Task.status.in_(_IN_PROGRESS_TASK_STATUSES))
         .limit(1)
     ).scalar_one_or_none()
     if active is not None:

@@ -1,0 +1,263 @@
+"""榜单剧集批量下载：单后台线程串行执行，状态保存在内存。
+
+TikTok 下载对并发敏感，且 import_video 会写 SQLite；串行最稳。任务状态只在
+进程内，后端重启后丢失，用户重新发起即可，不引入额外持久化表。
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import shutil
+import threading
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+
+from sqlalchemy import func, select
+from yt_dlp import YoutubeDL
+
+from app.core.config import settings
+from app.models.project import Project
+from app.models.video import Video
+from app.pipeline.p0_download.downloader import LocalPathSource, import_video
+from app.trending.cookies import TrendingAuthError, sync_cookiefile
+
+logger = logging.getLogger(__name__)
+
+_JOBS: dict[str, dict[str, Any]] = {}
+_LOCK = threading.Lock()
+_VIDEO_SUFFIXES = {".mp4", ".m4v", ".webm", ".mov", ".mkv"}
+_ERROR_MAX_LEN = 300
+# 上限规则由项目接口维护；这里仅防御任务期间项目被其他途径填满。
+_MAX_PROJECT_VIDEOS = 10
+
+
+def _job_dir(job_id: str) -> Path:
+    return settings.data_dir / "trending" / "downloads" / job_id
+
+
+def _friendly_error(message: str) -> str:
+    cleaned = (message or "未知错误").strip().splitlines()[0]
+    return f"下载失败：{cleaned[:_ERROR_MAX_LEN]}"
+
+
+def _update_item(job_id: str, ep: int, **fields: Any) -> None:
+    with _LOCK:
+        job = _JOBS.get(job_id)
+        if job is None:
+            return
+        for item in job["items"]:
+            if item["ep"] == ep:
+                item.update(fields)
+                return
+
+
+def _finish_item(job_id: str, ep: int, **fields: Any) -> None:
+    with _LOCK:
+        job = _JOBS.get(job_id)
+        if job is None:
+            return
+        for item in job["items"]:
+            if item["ep"] == ep:
+                item.update(fields)
+                break
+        job["done"] += 1
+
+
+def _set_job_status(job_id: str, status: str) -> None:
+    with _LOCK:
+        job = _JOBS.get(job_id)
+        if job is not None:
+            job["status"] = status
+
+
+def _find_downloaded_file(work_dir: Path, item_id: str) -> Path | None:
+    candidates = [
+        path
+        for path in work_dir.glob(f"{item_id}.*")
+        if path.is_file() and path.suffix.lower() in _VIDEO_SUFFIXES
+    ]
+    if not candidates:
+        # 兜底：部分站点会改写文件名，取临时目录里最大的视频文件
+        candidates = [
+            path
+            for path in work_dir.iterdir()
+            if path.is_file() and path.suffix.lower() in _VIDEO_SUFFIXES
+        ]
+    return max(candidates, key=lambda path: path.stat().st_size, default=None)
+
+
+def _attach_to_project(
+    db: Any, video: Video, project_id: int, ep: int
+) -> str | None:
+    """把刚导入的视频挂到项目；返回未归属原因，成功返回 None。
+
+    视频已经落库后才归属，项目在任务期间被删或已满时不能回滚已下载文件，
+    只能跳过归属并把原因带回任务项。
+    """
+    if db.get(Project, project_id) is None:
+        return "视频已下载，但项目不存在，未加入项目"
+    video_count = db.scalar(
+        select(func.count(Video.id)).where(Video.project_id == project_id)
+    ) or 0
+    if video_count >= _MAX_PROJECT_VIDEOS:
+        return f"视频已下载，但项目已满 {_MAX_PROJECT_VIDEOS} 集，未加入项目"
+    video.project_id = project_id
+    video.ep_no = ep
+    db.commit()
+    return None
+
+
+def _download_one(
+    db_factory: Callable[[], Any],
+    cookie_path: Path,
+    drama_title: str,
+    episode: dict[str, Any],
+    work_dir: Path,
+    project_id: int | None = None,
+) -> tuple[int, str | None]:
+    ep = int(episode.get("ep") or 0)
+    item_id = str(episode.get("item_id") or "").strip()
+    author = str(episode.get("author_unique_id") or "").strip()
+    if not item_id:
+        raise ValueError("缺少视频 ID")
+    if not author:
+        raise ValueError("缺少作者 ID，无法拼接下载地址")
+
+    url = f"https://www.tiktok.com/@{author}/video/{item_id}"
+    options = {
+        "cookiefile": str(cookie_path),
+        "format": "mp4/best",
+        "outtmpl": str(work_dir / "%(id)s.%(ext)s"),
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "noplaylist": True,
+    }
+    with YoutubeDL(options) as ydl:
+        ydl.extract_info(url, download=True)
+
+    path = _find_downloaded_file(work_dir, item_id)
+    if path is None:
+        raise RuntimeError("下载完成但未找到视频文件")
+
+    with db_factory() as db:
+        video = import_video(
+            LocalPathSource(path=str(path), title=f"{drama_title} EP{ep}"), db
+        )
+        if video.status != "downloaded":
+            raise RuntimeError(video.error or "视频导入失败")
+        # 归属与导入共用同一会话，避免两次提交之间视频处于未归属状态被他人看到
+        attach_error = (
+            _attach_to_project(db, video, project_id, ep)
+            if project_id is not None
+            else None
+        )
+        video_id = video.id
+
+    # import_video 已复制到 videos/，临时文件不再需要
+    path.unlink(missing_ok=True)
+    return int(video_id), attach_error
+
+
+def _run_job(
+    job_id: str,
+    db_factory: Callable[[], Any],
+    drama_title: str,
+    episodes: list[dict[str, Any]],
+    project_id: int | None = None,
+) -> None:
+    work_dir = _job_dir(job_id)
+    try:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            cookie_path = sync_cookiefile()
+            cookie_error: str | None = None
+        except TrendingAuthError as exc:
+            cookie_path = None
+            cookie_error = str(exc)
+
+        for episode in episodes:
+            ep = int(episode.get("ep") or 0)
+            if cookie_error or cookie_path is None:
+                _finish_item(job_id, ep, status="failed", error=cookie_error)
+                continue
+            _update_item(job_id, ep, status="downloading", error=None)
+            try:
+                video_id, attach_error = _download_one(
+                    db_factory,
+                    cookie_path,
+                    drama_title,
+                    episode,
+                    work_dir,
+                    project_id=project_id,
+                )
+            except Exception as exc:  # noqa: BLE001 单集失败不阻断后续剧集
+                logger.warning(
+                    "下载榜单剧集失败 drama=%s ep=%s：%s", drama_title, ep, exc
+                )
+                _finish_item(job_id, ep, status="failed", error=_friendly_error(str(exc)))
+            else:
+                if attach_error:
+                    logger.error(
+                        "榜单剧集未加入项目 project=%s ep=%s：%s",
+                        project_id,
+                        ep,
+                        attach_error,
+                    )
+                _finish_item(
+                    job_id,
+                    ep,
+                    status="done",
+                    video_id=video_id,
+                    error=attach_error,
+                )
+        _set_job_status(job_id, "done")
+    except Exception as exc:  # noqa: BLE001 线程内未预期异常必须落到 job 状态
+        logger.exception("榜单下载任务异常 job=%s：%s", job_id, exc)
+        _set_job_status(job_id, "failed")
+    finally:
+        # 已入库视频由 import_video 复制到 videos/，临时目录整体清掉避免占盘
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def create_download_job(
+    db_factory: Callable[[], Any],
+    drama_title: str,
+    episodes: list[dict[str, Any]],
+    project_id: int | None = None,
+) -> str:
+    job_id = uuid.uuid4().hex
+    items = [
+        {
+            "ep": int(episode.get("ep") or 0),
+            "status": "pending",
+            "error": None,
+            "video_id": None,
+        }
+        for episode in episodes
+    ]
+    job = {
+        "job_id": job_id,
+        "status": "running",
+        "total": len(items),
+        "done": 0,
+        "project_id": project_id,
+        "items": items,
+    }
+    with _LOCK:
+        _JOBS[job_id] = job
+    threading.Thread(
+        target=_run_job,
+        args=(job_id, db_factory, drama_title, list(episodes), project_id),
+        name=f"trending-download-{job_id[:8]}",
+        daemon=True,
+    ).start()
+    return job_id
+
+
+def get_download_job(job_id: str) -> dict[str, Any] | None:
+    with _LOCK:
+        job = _JOBS.get(job_id)
+        return copy.deepcopy(job) if job is not None else None

@@ -29,10 +29,12 @@ class ModelSettingsIn(BaseModel):
     default_model: EndpointIn = Field(default_factory=EndpointIn)
     asr: EndpointIn = Field(default_factory=EndpointIn)
     layer_overrides: dict[str, EndpointIn] = Field(default_factory=dict)
+    anchor_review: bool = False
 
 
 class ModelSettingsOut(BaseModel):
     default_model: EndpointOut
     asr: EndpointOut
     layer_overrides: dict[str, EndpointOut]
+    anchor_review: bool = False
     updated_at: datetime | None = None

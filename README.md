@@ -10,6 +10,17 @@
 
 ## 开发命令
 
+### 方式 A · Docker Compose（推荐浏览器模式）
+
+```bash
+docker compose up --build -d   # 首次构建约 3–5 分钟
+docker compose down            # 停止（保留数据卷）
+```
+
+前端 `http://localhost:5173`，后端 `http://127.0.0.1:8870`；镜像内置 ffmpeg，SQLite 落在 `dramatear_backend_data` 卷，不写宿主机数据目录。
+
+### 方式 B · 本机直跑
+
 ```bash
 # 浏览器模式一键启动（后端 8870 + 前端 5173）
 ./scripts/dev_up.sh

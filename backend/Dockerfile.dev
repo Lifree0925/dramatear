@@ -1,0 +1,20 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# 容器内预处理依赖 ffmpeg；find_ffmpeg 优先查 PATH，装到系统路径即可命中
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+# 依赖层只依赖 pyproject.toml：源码改动不会触发 pip 重装
+COPY pyproject.toml ./
+RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']))" > /tmp/requirements.txt \
+    && pip install --no-cache-dir -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
+
+# 兜底源码（含 alembic.ini / migrations）；开发时由 ./backend:/app 挂载覆盖以支持 --reload
+COPY . .
+
+EXPOSE 8870
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8870", "--reload"]

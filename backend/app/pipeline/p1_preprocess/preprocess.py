@@ -133,6 +133,8 @@ def preprocess_video(video, *, force: bool = False, db=None) -> dict:
             asr_missing = True
             warnings.append(str(exc))
         except AsrError as exc:
+            # 调用失败与缺配置同语义：台词通道没产出，前端按无台词提示
+            asr_missing = True
             warnings.append(f"ASR 转写失败，已按无台词继续：{exc}")
 
     ratio = coverage_ratio(segments, duration)

@@ -16,13 +16,15 @@ from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
 from app.tasks.snapshot import capture_model_snapshot
-from app.tasks.worker import ACTIVE_STATUSES, get_worker
+from app.tasks.worker import get_worker
 
 router = APIRouter(tags=["tasks"])
 
 STAGE_LABELS = {
     "preprocessing": "预处理",
     "analyzing": "AI 拆解",
+    "awaiting_review": "等待确认",
+    "awaiting_report_review": "等待审核",
     "rendering": "渲染入库",
     "done": "完成",
     "failed": "失败",
@@ -30,9 +32,10 @@ STAGE_LABELS = {
 }
 
 _RETRYABLE_STATUSES = ("failed", "canceled")
-_CANCELABLE_STATUSES = ("pending", "running")
-# 这些状态下任务仍在队列里或正在跑，硬删除会让 Worker 悬空
-_ACTIVE_TASK_STATUSES = ("pending", "running", "retrying")
+# waiting 也是可取消状态：用户可能在确认锚点前改主意
+_CANCELABLE_STATUSES = ("pending", "running", "waiting")
+# 这些状态下任务仍在队列里、正在跑或在等确认，硬删除会让 Worker 悬空
+_ACTIVE_TASK_STATUSES = ("pending", "running", "retrying", "waiting")
 _DELETABLE_TASK_STATUSES = ("failed", "canceled")
 
 
@@ -49,6 +52,9 @@ def _task_item(task: Task, video_title: str | None, show_id: int | None = None) 
         # 契约只保证六个 stage；未知值兜底原样返回，避免前端显示空白
         "stage_label": STAGE_LABELS.get(task.stage, task.stage),
         "progress": int(task.progress or 0),
+        # 执行期实时明细，前端用于展示「Ep2/4 · L1 场景 5/8」这类文案
+        "progress_detail": task.progress_detail_json or {},
+        "status": task.status,
         "error": task.error,
         "created_at": task.created_at,
     }
@@ -69,7 +75,7 @@ def create_analyze_task(video_id: int, db: Session = Depends(get_db)) -> dict:
 
     active = db.execute(
         select(Task.id)
-        .where(Task.video_id == video_id, Task.status.in_(ACTIVE_STATUSES))
+        .where(Task.video_id == video_id, Task.status.in_(_ACTIVE_TASK_STATUSES))
         .limit(1)
     ).scalar_one_or_none()
     if active is not None:
@@ -93,18 +99,23 @@ def create_analyze_task(video_id: int, db: Session = Depends(get_db)) -> dict:
 
 @router.get("/api/tasks")
 def list_tasks(archived: bool = False, db: Session = Depends(get_db)) -> list[dict]:
-    # 归档任务是历史记录，默认不混进执行中的任务列表。
-    # 项目任务没有单集标题，回落到项目名；报告按 video_id 或 project_id 关联，
-    # 两个条件互斥，避免同时命中单集与项目报告造成重复行。
-    show_link = or_(
-        and_(Task.project_id.is_(None), Show.video_id == Task.video_id),
-        and_(Task.project_id.is_not(None), Show.project_id == Task.project_id),
-    )
     rows = db.execute(
         select(Task, func.coalesce(Video.title, Project.title), Show.id)
         .join(Video, Video.id == Task.video_id, isouter=True)
         .join(Project, Project.id == Task.project_id, isouter=True)
-        .join(Show, show_link, isouter=True)
+        .join(
+            Show,
+            and_(
+                Show.review_status == "approved",
+                # 审核通过后任务保留为工作记录，正式报告的 task_id 已置空，
+                # 需同时按 report_json.review_task_id 关联，列表才能直达报告。
+                or_(
+                    Show.task_id == Task.id,
+                    Show.report_json["review_task_id"].as_integer() == Task.id,
+                ),
+            ),
+            isouter=True,
+        )
         .where(Task.archived == archived)
         .order_by(Task.id.desc())
     ).all()
@@ -138,21 +149,32 @@ def delete_task(task_id: int, db: Session = Depends(get_db)) -> Response:
 
 @router.post("/api/tasks/{task_id}/retry", status_code=201)
 def retry_task(task_id: int, db: Session = Depends(get_db)) -> dict:
-    _get_task(db, task_id)
+    task = _get_task(db, task_id)
+    legacy_show_id = (task.review_json or {}).get("legacy_show_id")
+    legacy_show = db.get(Show, legacy_show_id) if legacy_show_id is not None else None
+    if legacy_show is not None and legacy_show.task_id == task.id:
+        values = {
+            "status": "waiting",
+            "stage": "awaiting_report_review",
+            "progress": 85,
+            "progress_detail_json": {"phase": "awaiting_report_review", "message": "等待审核"},
+        }
+    else:
+        values = {
+            "status": "pending",
+            "stage": "preprocessing",
+            "progress": 0,
+            "config_snapshot_json": capture_model_snapshot(db),
+            "review_json": None,
+            "progress_detail_json": {},
+        }
 
     # 用条件更新避免与 Worker 收尾/取消竞态：只有失败/已取消才能重置。
     # 重试是新的执行尝试，重新快照当前配置，用户补配模型后重试才有效。
     result = db.execute(
         update(Task)
         .where(Task.id == task_id, Task.status.in_(_RETRYABLE_STATUSES))
-        .values(
-            status="pending",
-            stage="preprocessing",
-            progress=0,
-            error=None,
-            config_snapshot_json=capture_model_snapshot(db),
-            updated_at=func.now(),
-        )
+        .values(**values, error=None, updated_at=func.now())
     )
     db.commit()
     if result.rowcount == 0:
@@ -160,6 +182,24 @@ def retry_task(task_id: int, db: Session = Depends(get_db)) -> dict:
 
     get_worker().wake()
     return {"task_id": task_id}
+
+
+@router.post("/api/tasks/{task_id}/continue")
+def continue_task(task_id: int, db: Session = Depends(get_db)) -> dict:
+    _get_task(db, task_id)
+
+    # 条件更新同时兼任状态机校验：只有 Worker 已落库的 waiting 才能放行，
+    # 避免重复点击或与取消操作竞态时把终态任务改回 running。
+    result = db.execute(
+        update(Task)
+        .where(Task.id == task_id, Task.status == "waiting", Task.stage == "awaiting_review")
+        .values(status="running", stage="analyzing", updated_at=func.now())
+    )
+    db.commit()
+    if result.rowcount == 0:
+        raise HTTPException(status_code=409, detail="任务不在等待确认状态")
+
+    return {"task_id": task_id, "status": "running", "stage": "analyzing"}
 
 
 @router.post("/api/tasks/{task_id}/cancel")

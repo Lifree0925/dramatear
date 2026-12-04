@@ -1,0 +1,15 @@
+# 本地虚拟环境与缓存：容器内由 pip 重新安装，复制进去既拖慢构建又会带入宿主机平台二进制
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# 随包二进制由镜像内 apt 的 ffmpeg 代替，Windows/Linux 静态包不进镜像
+binaries/
+backend/
+
+# 构建产物与测试不参与运行镜像
+build/
+dist/
+tests/

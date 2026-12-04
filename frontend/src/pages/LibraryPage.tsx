@@ -24,9 +24,6 @@ import {
 } from "@/components/ui/tooltip";
 import { errorMessage } from "../lib/format";
 
-const DANGER_OUTLINE =
-  "border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700";
-
 export default function LibraryPage() {
   const { showId } = useParams<{ showId: string }>();
 
@@ -131,24 +128,27 @@ function LibraryShowRow({ show }: { show: ShowListItem }) {
   const [deleteOpen, setDeleteOpen] = useState(false);
 
   return (
-    <div className="flex items-center gap-2">
-      <div className="min-w-0 flex-1">
-        <ShowListCard show={show} to={`/library/${show.id}`} />
-      </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => {
-          remove.reset();
-          setDeleteOpen(true);
-        }}
-        disabled={remove.isPending}
-        className={DANGER_OUTLINE}
-      >
-        {remove.isPending ? <Spinner /> : <Trash2 />}
-        删除
-      </Button>
+    <>
+      <ShowListCard
+        show={show}
+        to={`/library/${show.id}`}
+        actions={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => {
+              remove.reset();
+              setDeleteOpen(true);
+            }}
+            disabled={remove.isPending}
+            aria-label="删除"
+            className="text-red-600 hover:bg-red-50 hover:text-red-700"
+          >
+            {remove.isPending ? <Spinner /> : <Trash2 />}
+          </Button>
+        }
+      />
 
       <Dialog
         open={deleteOpen}
@@ -188,6 +188,6 @@ function LibraryShowRow({ show }: { show: ShowListItem }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   );
 }

@@ -4,5 +4,5 @@ set -e
 cd "$(dirname "$0")"
 export DT_AUTH_TOKEN="${DT_AUTH_TOKEN:-dev-token-local}"
 export DT_DATA_DIR="${DT_DATA_DIR:-$HOME/.local/share/dramatear}"
-.venv/bin/alembic upgrade head
+export DT_MIGRATE_ON_START="${DT_MIGRATE_ON_START:-true}"
 exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port "${DT_PORT:-8870}" --reload

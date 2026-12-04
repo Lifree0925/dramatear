@@ -12,8 +12,20 @@ import os
 from pathlib import Path
 
 from app.core.config import settings
+from app.models.settings import ModelSettings
 from app.pipeline.p2_analyze._llm import CardValidationError
-from app.pipeline.p2_analyze.l1_scene import L1Outcome, run_l1
+from app.pipeline.p2_analyze.char_anchors import (
+    MAX_SOURCE_FRAMES,
+    _latest_appearance,
+    build_anchors,
+    merge_anchor_libraries,
+)
+from app.pipeline.p2_analyze.l1_scene import (
+    L1Outcome,
+    default_frames_dir,
+    load_scene_frames,
+    run_l1,
+)
 from app.pipeline.p2_analyze.l2_episode import L2InputError, run_l2
 from app.pipeline.p2_analyze.l34_show import run_l3, run_l4
 from app.pipeline.p2_analyze.provider import (
@@ -23,6 +35,7 @@ from app.pipeline.p2_analyze.provider import (
     ProviderError,
     resolve_layer,
 )
+from app.tasks.review_gate import ReviewAborted
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +105,24 @@ def _data_card(video) -> dict:
     }
 
 
+def _character_names(cards, ep: int) -> dict[int, list[str]] | None:
+    """收集 L1 场景卡的 who，供 L3/L4 沿用同一套角色称呼。
+
+    L3/L4 的输入只有 L2 集卡，摘要里的人物容易被模型改写成「男生/女生」；
+    把 L1 的称呼集合显式带过去，跨层角色名才可对齐。
+    """
+
+    names: list[str] = []
+    seen: set[str] = set()
+    for card in cards or []:
+        for raw in getattr(card, "who", None) or []:
+            name = str(raw).strip()
+            if name and name not in seen:
+                seen.add(name)
+                names.append(name)
+    return {ep: names} if names else None
+
+
 def _error_item(layer: str, exc: Exception) -> dict:
     if isinstance(exc, CardValidationError):
         kind = "validation"
@@ -108,8 +139,8 @@ def _episode_with_number(episode: dict, ep_no) -> tuple[dict, int]:
     """按项目集号覆写 episodes.json 的集号与场景 ID。
 
     P1 预处理只写本集视角的 EP1（单集导入与项目导入共用同一实现），项目
-    第 N 集的卡片若沿用 EP1 会让逐集节拍表把多集合并成一节；这里只改内存
-    输入，不回写 P1 产物，保证单集链路完全不变。
+    第 N 集的卡片若沿用 EP1 会让逐集节拍表把多集合并成一节；单集调用
+    ep_no=None 时原样返回，不改动 P1 产物。
     """
 
     if ep_no is None:
@@ -133,19 +164,186 @@ def _episode_with_number(episode: dict, ep_no) -> tuple[dict, int]:
     return adjusted, ep
 
 
-def analyze_episode_layers(video, db, *, ep_no=None) -> dict:
+def _apply_episode_number(video_id, ep_no) -> tuple[dict, int]:
+    """读取 episodes.json、按项目集号调整并落盘，返回调整后的视图。
+
+    只改内存会让 episodes.json 仍是 EP1，前端按 scene_id 关联 L1 卡帧会
+    落空；ep_no=None 时原样返回，单集链路的 P1 产物不受影响。
+    """
+
+    raw_episode = _load_episode(video_id)
+    episode, ep = _episode_with_number(raw_episode, ep_no)
+    if episode is not raw_episode and episode != raw_episode:
+        _write_json(_work_dir(video_id) / "episodes.json", episode)
+    return episode, ep
+
+
+def _collect_anchor_frames(
+    scenes: list[dict], frames_root: Path
+) -> list[tuple[str, str]]:
+    """跨场景采样锚点输入帧：每场景先取首帧，再用剩余额度补第二帧。
+
+    只取首个有帧的场景时，该场景若是背影/虚影，整集锚点库就缺主角；
+    逐场景覆盖让主角在任一场景清晰入镜即可被提取，总量仍受
+    MAX_SOURCE_FRAMES 约束以控制多模态请求成本。
+    """
+
+    per_scene: list[list[tuple[str, str]]] = []
+    for scene in scenes:
+        frames, _missing = load_scene_frames(scene, frames_root)
+        if frames:
+            per_scene.append(frames)
+
+    sampled: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    # 第一轮保证每个场景至少一张，场景数超过上限时只截断尾部场景。
+    for frames in per_scene:
+        if len(sampled) >= MAX_SOURCE_FRAMES:
+            break
+        name, data_url = frames[0]
+        if name in seen:
+            continue
+        seen.add(name)
+        sampled.append((name, data_url))
+    # 第二轮用剩余额度补第二帧，优先让同一场景有正脸特写可选。
+    for frames in per_scene:
+        if len(sampled) >= MAX_SOURCE_FRAMES:
+            break
+        if len(frames) < 2:
+            continue
+        name, data_url = frames[1]
+        if name in seen:
+            continue
+        seen.add(name)
+        sampled.append((name, data_url))
+    return sampled
+
+
+def _build_l1_anchors(
+    episode: dict,
+    *,
+    client,
+    video_id,
+    ep: int,
+    warnings: list[str],
+    known_characters: list[dict] | None = None,
+) -> tuple[list[dict], list[dict] | None]:
+    """构建本集锚点并合并项目注册表锚点，返回 (本集锚点, L1 锚点)。
+
+    项目注册表角色即使本集锚点提取失败/为空也要注入 L1，否则续集主角会
+    因本集样本缺失退化成别名。返回值分开是为了项目注册表只累积本集锚点，
+    避免把历史 appearance 的参照帧错误挂到当前集。
+    """
+
+    scenes = [scene for scene in episode.get("scenes") or [] if isinstance(scene, dict)]
+    if not scenes:
+        return [], None
+    frames_root = default_frames_dir(video_id)
+    frames = _collect_anchor_frames(scenes, frames_root)
+    episode_anchors: list[dict] = []
+    try:
+        episode_anchors = build_anchors(
+            frames,
+            client,
+            video_id=video_id,
+            ep=ep,
+            known_characters=known_characters,
+        )
+    except ConfigurationError:
+        # 配置缺失是硬错误，需由 API 返回 409，不能被锚点库降级吞掉。
+        raise
+    except Exception as exc:  # noqa: BLE001 锚点库只是增益项
+        logger.warning("角色锚点库构建失败，L1 将按无锚点运行：%s", exc)
+        warnings.append(f"角色锚点库构建失败，L1 已按无锚点运行：{exc}")
+    l1_anchors = merge_anchor_libraries(episode_anchors, known_characters)
+    if not episode_anchors:
+        # 本集提取失败不等于认人退化：注册表补全后仍有可用锚点，告警要区分口径
+        if l1_anchors:
+            warnings.append("本集锚点提取为空，已用项目注册表角色补全")
+        else:
+            warnings.append("本集锚点库为空，who 可能退化为别名")
+    return episode_anchors, l1_anchors or None
+
+
+def _review_anchor_items(
+    l1_anchors: list[dict] | None,
+    known_characters: list[dict] | None,
+    *,
+    video_id,
+) -> list[dict]:
+    """整理前端确认卡片：注册表有该角色时用最近一次 appearance 的参照帧。
+
+    锚点确认要展示真实可取的帧；L1 锚点条目本身不带跨集来源，缺注册表信息
+    时回落到条目顶层 ref_frame 和当前视频。
+    """
+
+    latest_by_key: dict[str, dict] = {}
+    for character in known_characters or []:
+        if not isinstance(character, dict):
+            continue
+        char_key = str(character.get("char_key") or "").strip()
+        latest = _latest_appearance(character.get("appearances"))
+        if char_key and latest is not None:
+            latest_by_key[char_key] = latest
+
+    items: list[dict] = []
+    for anchor in l1_anchors or []:
+        if not isinstance(anchor, dict):
+            continue
+        char_key = str(anchor.get("char_key") or "").strip()
+        desc = str(anchor.get("desc") or "").strip()
+        latest = latest_by_key.get(char_key)
+        if latest is not None:
+            ref_frame = str(latest.get("ref_frame") or "").strip()
+            ref_video_id = latest.get("video_id")
+        else:
+            ref_frame = Path(str(anchor.get("ref_frame") or "")).name
+            ref_video_id = anchor.get("ref_video_id", video_id)
+        # 缺关键字段的脏条目无法在前端定位参照帧，直接跳过避免出现空卡片
+        if not char_key or not desc or not ref_frame or ref_video_id is None:
+            continue
+        items.append(
+            {
+                "char_key": char_key,
+                "desc": desc,
+                "ref_frame": ref_frame,
+                "video_id": ref_video_id,
+            }
+        )
+    return items
+
+
+def analyze_episode_layers(
+    video,
+    db,
+    *,
+    ep_no=None,
+    known_characters: list[dict] | None = None,
+    progress=None,
+    review_gate=None,
+    review_notes: list[dict] | None = None,
+) -> dict:
     """对单集执行 L1→L2 并落盘 cards/l1.json、l2.json。
 
     单集 analyze_video 与多集 analyze_project 共用这里，避免两份 L1/L2 编排
     漂移；调用方负责是否清空旧卡片。db 与 analyze_video 一致，只用于
     resolve_layer（项目任务传入快照伪 Session）。ep_no 仅项目编排使用。
+    known_characters 仅项目编排传入：既用于锚点提取复用项目角色键，也会
+    合并进 L1 锚点库补足本集未提取到的角色。返回结果中的 anchors 只含本集
+    锚点，供项目层合并注册表；单集调用保持默认参数时行为不变。
+    progress/review_gate 由 Worker 注入：前者持续上报明细，后者在开关开启时
+    停顿等待人工确认锚点。review_notes 是本集的人工打回意见，透传给 L1 定点修正。
     """
 
     video_id = getattr(video, "id", None)
     if video_id is None:
         raise AnalyzeInputError("视频记录缺少 id，无法定位预处理结果")
 
-    episode, ep = _episode_with_number(_load_episode(video_id), ep_no)
+    episode, ep = _apply_episode_number(video_id, ep_no)
+    # db 可能是快照伪 Session，必须用 get 读取而不是访问真实设置行；
+    # 单测会直接传 None，此时按开关关闭处理保持原行为。
+    settings_row = db.get(ModelSettings, 1) if db is not None else None
+    anchor_review = bool(getattr(settings_row, "anchor_review", False))
     cards_dir = _work_dir(video_id) / "cards"
     cards_dir.mkdir(parents=True, exist_ok=True)
 
@@ -153,6 +351,8 @@ def analyze_episode_layers(video, db, *, ep_no=None) -> dict:
     warnings: list[str] = []
     l1_outcome = L1Outcome()
     episode_card = None
+    episode_anchors: list[dict] = []
+    l1_anchors: list[dict] | None = None
 
     # 文本层配置先解析：缺模型配置必须让 API 明确 409，而不是伪装成降级成功。
     cfg_l2: EndpointConfig = resolve_layer(db, "L2")
@@ -161,8 +361,58 @@ def analyze_episode_layers(video, db, *, ep_no=None) -> dict:
     try:
         cfg_l1: EndpointConfig = resolve_layer(db, "L1")
         client_l1 = LLMClient(cfg_l1)
-        l1_outcome = run_l1(episode, client=client_l1, video_id=video_id)
+        if progress is not None:
+            progress(phase="anchors", message=f"Ep{ep} 提取角色锚点", ep=ep)
+        # 锚点库先于 L1：跨场景采样提取一次，失败只记 warning，L1 仍按
+        # 项目注册表锚点（若有）或无锚点逻辑继续。
+        episode_anchors, l1_anchors = _build_l1_anchors(
+            episode,
+            client=client_l1,
+            video_id=video_id,
+            ep=ep,
+            warnings=warnings,
+            known_characters=known_characters,
+        )
+        if anchor_review and review_gate is not None:
+            review_items = _review_anchor_items(
+                l1_anchors, known_characters, video_id=video_id
+            )
+            review_gate.request(
+                {
+                    "kind": "anchors",
+                    "ep": ep,
+                    "message": f"Ep{ep} 锚点已生成，等待确认",
+                    "anchors": review_items,
+                }
+            )
+            if progress is not None:
+                progress(
+                    phase="anchors",
+                    message=f"Ep{ep} 锚点已确认（{len(review_items)} 个角色）",
+                    ep=ep,
+                )
+        l1_outcome = run_l1(
+            episode,
+            client=client_l1,
+            video_id=video_id,
+            anchors=l1_anchors,
+            review_notes=review_notes,
+            on_scene_done=(
+                lambda done, total: progress(
+                    phase="l1",
+                    ep=ep,
+                    done=done,
+                    total=total,
+                    message=f"Ep{ep} · L1 场景 {done}/{total}",
+                )
+            )
+            if progress is not None
+            else None,
+        )
     except ConfigurationError:
+        raise
+    except ReviewAborted:
+        # 取消/停止必须中断整条拆解，不能被下面按 L1 降级吞掉后继续跑 L2-L4
         raise
     except CardValidationError as exc:
         errors.append(_error_item("L1", exc))
@@ -177,6 +427,12 @@ def analyze_episode_layers(video, db, *, ep_no=None) -> dict:
         l1_outcome = L1Outcome(skipped=True, reason=f"L1 执行异常：{exc}")
 
     warnings.extend(l1_outcome.warnings)
+    if progress is not None:
+        progress(
+            phase="l1",
+            message=f"Ep{ep} · L1 完成（{len(l1_outcome.cards)} 张卡）",
+            ep=ep,
+        )
     _write_json(
         cards_dir / "l1.json",
         {
@@ -185,10 +441,13 @@ def analyze_episode_layers(video, db, *, ep_no=None) -> dict:
             "cards": [card.model_dump(mode="json") for card in l1_outcome.cards],
             "skipped": l1_outcome.skipped,
             "skip_reason": l1_outcome.reason,
-            "warnings": l1_outcome.warnings,
+            # 锚点降级告警必须随 L1 产物落盘，否则报告层看不到认人退化的原因。
+            "warnings": warnings,
         },
     )
 
+    if progress is not None:
+        progress(phase="l2", message=f"Ep{ep} · 生成集卡", ep=ep)
     try:
         episode_card = run_l2(
             episode,
@@ -204,6 +463,9 @@ def analyze_episode_layers(video, db, *, ep_no=None) -> dict:
         logger.exception("L2 执行异常")
         errors.append(_error_item("L2", exc))
 
+    if progress is not None:
+        progress(phase="l2", message=f"Ep{ep} · 集卡完成", ep=ep)
+
     if episode_card is not None:
         _write_json(cards_dir / "l2.json", episode_card.model_dump(mode="json"))
     else:
@@ -214,12 +476,16 @@ def analyze_episode_layers(video, db, *, ep_no=None) -> dict:
         "ep": ep,
         "l1_outcome": l1_outcome,
         "episode_card": episode_card,
+        "anchors": episode_anchors or None,
+        "l1_anchors": l1_anchors,
         "errors": errors,
         "warnings": warnings,
     }
 
 
-def analyze_video(video, db) -> dict:
+def analyze_video(
+    video, db, *, progress=None, review_gate=None, review_notes=None
+) -> dict:
     """对单条视频执行四层拆解，返回汇总 dict 并落盘 cards/*.json。"""
 
     video_id = getattr(video, "id", None)
@@ -230,20 +496,31 @@ def analyze_video(video, db) -> dict:
     cards_dir.mkdir(parents=True, exist_ok=True)
     _clear_cards(cards_dir)
 
-    layer = analyze_episode_layers(video, db)
+    layer = analyze_episode_layers(
+        video,
+        db,
+        progress=progress,
+        review_gate=review_gate,
+        review_notes=review_notes,
+    )
     episode = layer["episode"]
     ep = layer["ep"]
     l1_outcome: L1Outcome = layer["l1_outcome"]
     episode_card = layer["episode_card"]
     errors: list[dict] = list(layer["errors"])
     warnings: list[str] = list(layer["warnings"])
+    character_names = _character_names(l1_outcome.cards, ep)
     arc_card = None
     show_card = None
 
     if episode_card is not None:
         try:
             cfg_l3: EndpointConfig = resolve_layer(db, "L3")
-            arc_card = run_l3([episode_card], client=LLMClient(cfg_l3))
+            arc_card = run_l3(
+                [episode_card],
+                client=LLMClient(cfg_l3),
+                character_names=character_names,
+            )
         except ConfigurationError:
             raise
         except (CardValidationError, ProviderError) as exc:
@@ -265,6 +542,7 @@ def analyze_video(video, db) -> dict:
                 [episode_card],
                 client=LLMClient(cfg_l4),
                 data_card=_data_card(video),
+                character_names=character_names,
             )
         except ConfigurationError:
             raise

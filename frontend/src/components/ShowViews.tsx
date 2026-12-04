@@ -1,10 +1,11 @@
 /** 报告与爆款库共用视图：列表卡片、详情信息行与 markdown 正文。 */
 
-import { Link } from "react-router-dom";
+import type { ReactNode } from "react";
+import { Link, Navigate } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { ApiError } from "../api/client";
 import { useShow, type ShowListItem } from "../api/reports";
+import { ReportMarkdown } from "./ReportMarkdown";
 import { Tag } from "./Tag";
 import { PageShell } from "./PageShell";
 import { DetailSkeleton, ErrorNotice } from "./States";
@@ -17,7 +18,15 @@ import {
 } from "@/components/ui/tooltip";
 import { errorMessage, formatDateTime } from "../lib/format";
 
-export function ShowListCard({ show, to }: { show: ShowListItem; to: string }) {
+export function ShowListCard({
+  show,
+  to,
+  actions,
+}: {
+  show: ShowListItem;
+  to: string;
+  actions?: ReactNode;
+}) {
   const hasTags =
     show.partial || show.hook_categories.length > 0 || show.engines.length > 0;
 
@@ -46,9 +55,23 @@ export function ShowListCard({ show, to }: { show: ShowListItem; to: string }) {
               </div>
             )}
           </div>
-          <div className="shrink-0 text-right text-xs text-(--color-muted)">
-            {show.account && <div className="max-w-32 truncate">{show.account}</div>}
-            <div className="whitespace-nowrap">{formatDateTime(show.created_at)}</div>
+          <div className="flex shrink-0 items-start gap-1">
+            <div className="text-right text-xs text-(--color-muted)">
+              {show.account && <div className="max-w-32 truncate">{show.account}</div>}
+              <div className="whitespace-nowrap">{formatDateTime(show.created_at)}</div>
+            </div>
+            {actions && (
+              // 操作区在整卡 Link 内，拦截点击避免触发详情跳转
+              <div
+                className="shrink-0"
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
+              >
+                {actions}
+              </div>
+            )}
           </div>
         </div>
       </Card>
@@ -71,11 +94,22 @@ function BackButton({ to }: { to: string }) {
   );
 }
 
-export function ShowDetailView({ showId, backTo }: { showId: number; backTo: string }) {
+export function ShowDetailView({ showId, backTo, preferTaskBack = false }: { showId: number; backTo: string; preferTaskBack?: boolean }) {
   const showQuery = useShow(showId);
+  const error = showQuery.error;
+  if (error instanceof ApiError && error.status === 409 && error.detail &&
+    typeof error.detail === "object" && "task_id" in error.detail &&
+    typeof error.detail.task_id === "number" && Number.isInteger(error.detail.task_id) &&
+    error.detail.task_id > 0
+  ) {
+    return <Navigate to={`/tasks/${error.detail.task_id}/review`} replace />;
+  }
 
+  const show = showQuery.data;
+  const reportBack = show?.project_id != null ? `/projects/${show.project_id}?view=reports`
+    : show?.video_id != null ? `/videos/${show.video_id}?view=reports` : backTo;
   return (
-    <PageShell title="拆解报告" leading={<BackButton to={backTo} />}>
+    <PageShell title="拆解报告" leading={<BackButton to={preferTaskBack ? reportBack : backTo} />}>
       {showQuery.isPending ? (
         <DetailSkeleton />
       ) : showQuery.isError ? (
@@ -99,22 +133,15 @@ export function ShowDetailView({ showId, backTo }: { showId: number; backTo: str
             </div>
           </div>
 
+
           <Card className="gap-0 p-6">
             <article className="report-prose">
               {showQuery.data.report.trim() ? (
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  components={{
-                    // 宽表格在窄窗口内横向滚动，避免撑破报告卡片
-                    table: ({ children }) => (
-                      <div className="my-3 overflow-x-auto">
-                        <table>{children}</table>
-                      </div>
-                    ),
-                  }}
-                >
-                  {showQuery.data.report}
-                </ReactMarkdown>
+                // 切换报告时重新挂载，避免复用上一份报告的折叠状态
+                <ReportMarkdown
+                  key={showQuery.data.id}
+                  markdown={showQuery.data.report}
+                />
               ) : (
                 <p className="text-sm text-(--color-muted)">报告内容为空</p>
               )}

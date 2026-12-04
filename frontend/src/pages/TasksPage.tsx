@@ -1,10 +1,19 @@
-/** 任务中心：任务阶段、进度、重试/取消，以及归档与记录删除。 */
+/** 工作台拆解记录及旧列表链接兼容。 */
 
-import { useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { Archive, FileText, ListChecks, RotateCw, Trash2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
+import {
+  Archive,
+  Eye,
+  FileText,
+  ListChecks,
+  RotateCw,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   isActiveTask,
+  isAwaitingTaskReview,
   useArchiveTask,
   useCancelTask,
   useDeleteTask,
@@ -13,7 +22,8 @@ import {
   type Task,
   type TaskStage,
 } from "../api/tasks";
-import { PageShell } from "../components/PageShell";
+import { useShows } from "../api/reports";
+import { ShowListCard } from "../components/ShowViews";
 import { Tag, type TagTone } from "../components/Tag";
 import { EmptyState, ErrorNotice, ListSkeleton, Spinner } from "../components/States";
 import { Button } from "@/components/ui/button";
@@ -30,11 +40,22 @@ import {
 } from "@/components/ui/dialog";
 import { errorMessage, formatDateTime } from "../lib/format";
 
-type TaskTab = "active" | "archived";
+const FILTERS = [
+  ["all", "全部"],
+  ["running", "拆解中"],
+  ["review", "待我审核"],
+  ["reports", "已出报告"],
+  ["archived", "已归档"],
+] as const;
 
 const ACTIVE_META: { tone: TagTone; bar: string } = {
   tone: "info",
   bar: "bg-sky-500",
+};
+
+const AWAITING_META: { tone: TagTone; bar: string } = {
+  tone: "warning",
+  bar: "bg-amber-500",
 };
 
 const TERMINAL_META: Record<
@@ -50,6 +71,7 @@ const DANGER_OUTLINE =
   "border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700";
 
 function stageMeta(stage: TaskStage) {
+  if (stage === "awaiting_review" || stage === "awaiting_report_review") return AWAITING_META;
   if (stage === "done" || stage === "failed" || stage === "canceled") {
     return TERMINAL_META[stage];
   }
@@ -57,69 +79,80 @@ function stageMeta(stage: TaskStage) {
 }
 
 export default function TasksPage() {
-  const [searchParams, setSearchParams] = useSearchParams();
-  // tab 写入 URL，刷新或直接打开归档列表时不会跳回默认态
-  const tab: TaskTab = searchParams.get("tab") === "archived" ? "archived" : "active";
-  const setTab = (value: string) => {
-    setSearchParams(value === "archived" ? { tab: "archived" } : {}, { replace: true });
-  };
-  const archivedView = tab === "archived";
-  const tasksQuery = useTasks(archivedView);
-  // 新任务排在前面；id 单调递增，比由字符串时间兜底排序更稳
-  const tasks = [...(tasksQuery.data ?? [])].sort((a, b) => b.id - a.id);
-  const activeCount = tasks.filter(isActiveTask).length;
+  return <Navigate to="/" replace />;
+}
 
-  const description =
-    tasks.length === 0
-      ? undefined
-      : archivedView
-        ? `${tasks.length} 个已归档任务`
-        : `${activeCount} 个进行中 · 共 ${tasks.length} 个任务`;
+export function WorkRuns({ projectId, videoIds }: { projectId?: number; videoIds: readonly number[] }) {
+  const [params, setParams] = useSearchParams();
+  const view = FILTERS.find(([value]) => value === params.get("view"))?.[0] ?? "all";
+  const selectedTask = Number(params.get("task"));
+  const archivedView = view === "archived";
+  const tasksQuery = useTasks(archivedView);
+  const reportsQuery = useShows();
+  const reports = (view === "all" || view === "reports") ? (reportsQuery.data ?? []).filter(show =>
+    show.project_id != null ? show.project_id === projectId
+      : show.video_id != null && videoIds.includes(show.video_id)
+  ) : [];
+  const selectedTaskLoaded = tasksQuery.data?.some((task) => task.id === selectedTask);
+  useEffect(() => {
+    if (selectedTaskLoaded) document.getElementById(`run-${selectedTask}`)?.scrollIntoView({ block: "nearest" });
+  }, [selectedTask, selectedTaskLoaded]);
+  const tasks = [...(tasksQuery.data ?? [])].sort((a, b) => b.id - a.id);
+  const groups = new Map<string, { title: string; tasks: Task[] }>();
+  for (const task of tasks) {
+    const belongs = task.project_id != null
+      ? task.project_id === projectId
+      : task.video_id != null && videoIds.includes(task.video_id);
+    if (!belongs) continue;
+    if (view === "running" && (!isActiveTask(task) || isAwaitingTaskReview(task))) continue;
+    if (view === "review" && !isAwaitingTaskReview(task)) continue;
+    if (view === "reports" && (task.stage !== "done" || task.show_id == null)) continue;
+    const key = task.project_id != null ? `project-${task.project_id}` : `video-${task.video_id ?? task.id}`;
+    const title = task.project_id != null ? "整剧拆解" : task.video_title;
+    const group = groups.get(key) ?? { title, tasks: [] };
+    group.tasks.push(task);
+    groups.set(key, group);
+  }
 
   return (
-    <PageShell title="任务中心" description={description}>
-      <div className="mb-5">
-        <Tabs value={tab} onValueChange={setTab}>
-          <TabsList variant="line">
-            <TabsTrigger value="active">进行中 / 全部</TabsTrigger>
-            <TabsTrigger value="archived">已归档</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </div>
-
-      {tasksQuery.isPending ? (
-        <ListSkeleton rows={3} />
+    <section id="work-runs" className="mb-8 scroll-mt-4 space-y-3">
+      <h2 className="text-sm font-medium">拆解记录</h2>
+      <Tabs value={view} onValueChange={(value) => {
+        const next = new URLSearchParams(params);
+        next.set("view", value);
+        next.delete("task");
+        setParams(next, { replace: true });
+      }}>
+        <TabsList variant="line" className="max-w-full flex-wrap">
+          {FILTERS.map(([value, label]) => <TabsTrigger key={value} value={value}>{label}</TabsTrigger>)}
+        </TabsList>
+      </Tabs>
+      {tasksQuery.isPending || ((view === "all" || view === "reports") && reportsQuery.isPending) ? (
+        <ListSkeleton rows={2} />
       ) : tasksQuery.isError ? (
-        <ErrorNotice
-          message={errorMessage(tasksQuery.error)}
-          onRetry={() => void tasksQuery.refetch()}
-        />
-      ) : tasks.length === 0 ? (
-        archivedView ? (
-          <EmptyState icon={Archive} title="暂无归档任务" />
-        ) : (
-          <EmptyState
-            icon={ListChecks}
-            title="暂无拆解任务"
-            action={
-              <Button variant="outline" asChild>
-                <Link to="/">去工作台</Link>
-              </Button>
-            }
-          />
-        )
+        <ErrorNotice message={errorMessage(tasksQuery.error)} onRetry={() => void tasksQuery.refetch()} />
+      ) : (view === "all" || view === "reports") && reportsQuery.isError ? (
+        <ErrorNotice message={errorMessage(reportsQuery.error)} onRetry={() => void reportsQuery.refetch()} />
+      ) : groups.size === 0 && reports.length === 0 ? (
+        <EmptyState icon={ListChecks} title="暂无符合筛选条件的拆解记录" />
       ) : (
         <div className="space-y-4">
-          {tasks.map((task) => (
-            <TaskRow key={task.id} task={task} archivedView={archivedView} />
+          {reports.map(show => <ShowListCard key={show.id} show={show} to={`/reports/${show.id}`} />)}
+          {[...groups].map(([key, group]) => (
+            <section key={key} className="space-y-2">
+              <h3 className="text-sm font-medium">{group.title}</h3>
+              {group.tasks.map((task) => (
+                <TaskRow key={task.id} task={task} archivedView={archivedView} selected={task.id === selectedTask} />
+              ))}
+            </section>
           ))}
         </div>
       )}
-    </PageShell>
+    </section>
   );
 }
 
-function TaskRow({ task, archivedView }: { task: Task; archivedView: boolean }) {
+function TaskRow({ task, archivedView, selected }: { task: Task; archivedView: boolean; selected: boolean }) {
   const retry = useRetryTask();
   const cancel = useCancelTask();
   const archive = useArchiveTask();
@@ -129,6 +162,7 @@ function TaskRow({ task, archivedView }: { task: Task; archivedView: boolean }) 
 
   const meta = stageMeta(task.stage);
   const active = isActiveTask(task);
+  const taskUrl = `/tasks/${task.id}`;
   const percent = Number.isFinite(task.progress)
     ? Math.min(100, Math.max(0, Math.round(task.progress)))
     : 0;
@@ -154,10 +188,12 @@ function TaskRow({ task, archivedView }: { task: Task; archivedView: boolean }) 
   };
 
   return (
-    <Card className="gap-3 p-4">
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <h3 className="truncate text-sm font-medium">{task.video_title}</h3>
+    <Card id={`run-${task.id}`} className={selected ? "gap-3 border-sky-500 p-4" : "gap-3 p-4"}>
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="min-w-36 flex-1">
+          <Link className="block truncate text-sm font-medium hover:text-sky-700" to={taskUrl}>
+            {task.video_title} · #{task.id}
+          </Link>
           <div className="mt-2 flex items-center gap-2">
             <Tag tone={meta.tone}>{task.stage_label}</Tag>
             <span className="text-xs tabular-nums text-(--color-muted)">{percent}%</span>
@@ -167,10 +203,20 @@ function TaskRow({ task, archivedView }: { task: Task; archivedView: boolean }) 
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          {task.stage === "done" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="ghost" size="icon-sm" asChild>
+            <Link to={taskUrl} aria-label="查看过程" title="查看过程"><Eye /></Link>
+          </Button>
+          {isAwaitingTaskReview(task) && (
+            <Button size="sm" asChild>
+              <Link to={task.stage === "awaiting_report_review" ? `${taskUrl}/review` : taskUrl}>
+                {task.stage === "awaiting_report_review" ? "审核卡片" : "确认锚点"}
+              </Link>
+            </Button>
+          )}
+          {task.stage === "done" && task.show_id != null && (
             <Button variant="outline" size="sm" asChild>
-              <Link to={task.show_id != null ? `/reports/${task.show_id}` : "/reports"}>
+              <Link to={`/reports/${task.show_id}`}>
                 <FileText />
                 查看报告
               </Link>
@@ -247,6 +293,12 @@ function TaskRow({ task, archivedView }: { task: Task; archivedView: boolean }) 
         className="h-1.5 bg-(--color-panel2)"
         indicatorClassName={meta.bar}
       />
+
+      {task.progress_detail?.message && (
+        <p className="text-xs text-(--color-muted)">
+          {task.progress_detail.message}
+        </p>
+      )}
 
       {errorText && <ErrorNotice message={errorText} />}
 

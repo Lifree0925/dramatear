@@ -1,0 +1,668 @@
+/** 热播榜页：TikTok 短剧美国榜，支持选集下载到工作台。 */
+
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useNavigate } from "react-router-dom";
+import {
+  CheckCircle2,
+  Clock3,
+  Download,
+  Flame,
+  ImageOff,
+  Maximize2,
+  RefreshCw,
+  X,
+  XCircle,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  useDownloadJob,
+  useRefreshTrending,
+  useStartTrendingDownload,
+  useTrendingDramas,
+  useTrendingEpisodes,
+  type DownloadJobItem,
+  type TrendingDrama,
+  type TrendingEpisode,
+} from "../api/trending";
+import { useCreateProject } from "../api/projects";
+import { PageShell } from "../components/PageShell";
+import { Tag } from "../components/Tag";
+import {
+  EmptyState,
+  ErrorNotice,
+  ListSkeleton,
+  Spinner,
+} from "../components/States";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Progress } from "@/components/ui/progress";
+import { errorMessage, formatDateTime } from "../lib/format";
+import { mediaUrl } from "../lib/media";
+
+const MAX_DOWNLOAD_EPISODES = 10;
+
+const JOB_ITEM_META: Record<
+  DownloadJobItem["status"],
+  { label: string; icon: LucideIcon; className: string }
+> = {
+  pending: { label: "等待中", icon: Clock3, className: "text-(--color-muted)" },
+  downloading: { label: "下载中", icon: Download, className: "text-sky-600" },
+  done: { label: "完成", icon: CheckCircle2, className: "text-emerald-600" },
+  failed: { label: "失败", icon: XCircle, className: "text-red-600" },
+};
+
+export default function TrendingPage() {
+  const dramasQuery = useTrendingDramas();
+  const refresh = useRefreshTrending();
+  const [downloading, setDownloading] = useState<TrendingDrama | null>(null);
+  const [preview, setPreview] = useState<TrendingDrama | null>(null);
+  const data = dramasQuery.data;
+  const items = data?.items ?? [];
+
+  return (
+    <PageShell
+      title="热播榜"
+      description={
+        data ? (
+          <span className="inline-flex flex-wrap items-center gap-x-2">
+            数据更新 {formatDateTime(data.fetched_at)}
+            {data.updated_label && (
+              <span className="text-[11px] text-(--color-muted)">
+                更新于 {data.updated_label}
+              </span>
+            )}
+          </span>
+        ) : (
+          "TikTok 短剧美国榜"
+        )
+      }
+      actions={
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => refresh.mutate()}
+          disabled={refresh.isPending}
+        >
+          {refresh.isPending ? <Spinner /> : <RefreshCw />}
+          刷新
+        </Button>
+      }
+    >
+      <div className="space-y-4">
+        {refresh.isError && (
+          <ErrorNotice
+            message={errorMessage(refresh.error)}
+            onRetry={() => refresh.mutate()}
+          />
+        )}
+
+        {dramasQuery.isPending ? (
+          <ListSkeleton rows={6} />
+        ) : dramasQuery.isError ? (
+          <ErrorNotice
+            message={errorMessage(dramasQuery.error)}
+            onRetry={() => void dramasQuery.refetch()}
+          />
+        ) : items.length === 0 ? (
+          <EmptyState icon={Flame} title="暂无热播数据" />
+        ) : (
+          <Card className="gap-0 py-0">
+            {items.map((drama) => (
+              <DramaRow
+                key={drama.drama_id}
+                drama={drama}
+                onDownload={setDownloading}
+                onPreview={setPreview}
+              />
+            ))}
+          </Card>
+        )}
+      </div>
+
+      {downloading && (
+        <DownloadDialog
+          // 换剧时强制重置选集与任务状态
+          key={downloading.drama_id}
+          drama={downloading}
+          onClose={() => setDownloading(null)}
+        />
+      )}
+
+      {preview && (
+        <CoverLightbox drama={preview} onClose={() => setPreview(null)} />
+      )}
+    </PageShell>
+  );
+}
+
+function DramaRow({
+  drama,
+  onDownload,
+  onPreview,
+}: {
+  drama: TrendingDrama;
+  onDownload: (drama: TrendingDrama) => void;
+  onPreview: (drama: TrendingDrama) => void;
+}) {
+  const [coverError, setCoverError] = useState(false);
+  const themes = drama.themes_zh ?? drama.themes ?? [];
+  // 后端未缓存封面时接口返回 404，用首字占位避免破图留白
+  const initial = drama.title.trim().charAt(0) || "剧";
+
+  return (
+    <div className="flex items-center gap-3 border-b border-(--color-border) px-4 py-3 transition-colors last:border-b-0 hover:bg-(--color-panel)">
+      <span
+        className={`flex h-6 w-7 shrink-0 items-center justify-center rounded-md text-xs font-semibold tabular-nums ${
+          drama.rank <= 3
+            ? "bg-sky-600 text-white"
+            : "bg-(--color-panel2) text-(--color-muted)"
+        }`}
+      >
+        {drama.rank}
+      </span>
+
+      <button
+        type="button"
+        aria-label={`查看《${drama.title}》封面大图`}
+        onClick={() => onPreview(drama)}
+        className="group relative aspect-video w-36 shrink-0 overflow-hidden rounded-md bg-(--color-panel2) focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none sm:w-40"
+      >
+        {coverError ? (
+          <span className="flex h-full w-full items-center justify-center text-sm font-medium text-(--color-muted)">
+            {initial}
+          </span>
+        ) : (
+          <>
+            <img
+              src={mediaUrl(`/trending/cover/${drama.drama_id}`)}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              onError={() => setCoverError(true)}
+              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+            />
+            <span
+              aria-hidden="true"
+              className="absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition-opacity duration-200 group-hover:bg-black/30 group-hover:opacity-100"
+            >
+              <Maximize2 size={18} className="text-white" />
+            </span>
+          </>
+        )}
+      </button>
+
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium">{drama.title}</p>
+        <p className="truncate text-xs text-(--color-muted)">@{drama.author}</p>
+        {themes.length > 0 && (
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            {themes.slice(0, 2).map((theme) => (
+              <Tag key={theme} tone="neutral" className="max-w-44 truncate">
+                {theme}
+              </Tag>
+            ))}
+            {themes.length > 2 && (
+              <Tag tone="neutral">+{themes.length - 2}</Tag>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="flex w-16 shrink-0 flex-col items-end text-right sm:w-20">
+        <span className="text-sm font-medium tabular-nums">
+          {drama.plays_label}
+        </span>
+        <span className="text-xs text-(--color-muted)">{drama.episodes} 集</span>
+      </div>
+
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => onDownload(drama)}
+      >
+        <Download />
+        下载
+      </Button>
+    </div>
+  );
+}
+
+function CoverLightbox({
+  drama,
+  onClose,
+}: {
+  drama: TrendingDrama;
+  onClose: () => void;
+}) {
+  // 缩略图本地缓存命中率最高，先渲染它保证浮层秒开；原图走独立接口，就绪后替换
+  const thumb = mediaUrl(`/trending/cover/${drama.drama_id}`);
+  const full = mediaUrl(`/trending/cover/${drama.drama_id}/full`);
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const [fullReady, setFullReady] = useState(false);
+  const [fullFailed, setFullFailed] = useState(false);
+
+  useEffect(() => {
+    // 用 Image 预加载而非直接切换 src：原图生成可能较慢，缩略图期间不阻塞显示
+    let cancelled = false;
+    const image = new Image();
+    image.onload = () => {
+      if (!cancelled) setFullReady(true);
+    };
+    image.onerror = () => {
+      if (!cancelled) setFullFailed(true);
+    };
+    image.src = full;
+    return () => {
+      cancelled = true;
+      image.onload = null;
+      image.onerror = null;
+    };
+  }, [full]);
+
+  const showPlaceholder = thumbFailed && !fullReady;
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      {/* 默认遮罩仅 10% 黑，浅色页面下大图对比不足，补一层更深的全屏遮罩 */}
+      {createPortal(
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-40 bg-black/80"
+        />,
+        document.body,
+      )}
+      <DialogContent
+        showCloseButton={false}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) onClose();
+        }}
+        className="flex flex-col items-center gap-3 border-0 bg-transparent p-0 shadow-none ring-0 sm:max-w-[min(90vw,1100px)]"
+      >
+        <DialogDescription className="sr-only">官方封面大图</DialogDescription>
+
+        <DialogClose asChild>
+          <button
+            type="button"
+            aria-label="关闭大图"
+            className="absolute top-2 right-2 z-10 flex size-9 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur transition-colors hover:bg-black/70 focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none"
+          >
+            <X size={18} aria-hidden="true" />
+          </button>
+        </DialogClose>
+
+        <div className="relative flex items-center justify-center">
+          {showPlaceholder ? (
+            <div className="flex h-48 w-72 max-w-full flex-col items-center justify-center gap-2 rounded-lg bg-white/5 text-sm text-white/70">
+              <ImageOff size={24} aria-hidden="true" />
+              图片加载失败
+            </div>
+          ) : (
+            <img
+              src={fullReady ? full : thumb}
+              alt={`${drama.title} 封面`}
+              onError={() => {
+                if (fullReady) {
+                  // 原图预加载成功后仍可能因缓存失效加载失败，回退缩略图
+                  setFullReady(false);
+                  setFullFailed(true);
+                } else {
+                  setThumbFailed(true);
+                }
+              }}
+              className={`max-h-[85vh] w-auto max-w-full rounded-lg object-contain ${
+                // 缩略图原尺寸偏小，先放大铺满视觉区域，等原图到达再恢复自然尺寸
+                fullReady ? "" : "min-h-[45vh]"
+              }`}
+            />
+          )}
+          {!fullReady && !fullFailed && (
+            <span
+              aria-hidden="true"
+              className="absolute right-3 bottom-3 flex size-8 items-center justify-center rounded-full bg-black/45 backdrop-blur"
+            >
+              <Spinner size={16} className="text-white/90" />
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-col items-center gap-1">
+          <DialogTitle className="max-w-[min(90vw,900px)] truncate text-sm font-medium text-white/90">
+            {drama.title}
+          </DialogTitle>
+          {fullFailed && !showPlaceholder && (
+            <p className="text-[11px] text-white/60">已显示缓存缩略图</p>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function DownloadDialog({
+  drama,
+  onClose,
+}: {
+  drama: TrendingDrama;
+  onClose: () => void;
+}) {
+  const navigate = useNavigate();
+  const episodesQuery = useTrendingEpisodes(drama);
+  const startDownload = useStartTrendingDownload();
+  const createProject = useCreateProject();
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [projectId, setProjectId] = useState<number | null>(null);
+  const submitting = useRef(false);
+  const jobQuery = useDownloadJob(jobId);
+
+  const episodes = [...(episodesQuery.data?.episodes ?? [])].sort((a, b) => a.ep - b.ep);
+  const available = new Set(episodes.map(({ ep }) => ep));
+  const firstTen = episodes.filter(({ ep }) => ep >= 1 && ep <= MAX_DOWNLOAD_EPISODES);
+  const firstTenExpected = Math.min(MAX_DOWNLOAD_EPISODES, Math.max(drama.episodes, ...firstTen.map(({ ep }) => ep)));
+  const missingFirstTen = Array.from({ length: firstTenExpected }, (_, index) => index + 1)
+    .filter((ep) => !available.has(ep));
+  const sourceUnavailable = episodesQuery.isError || !drama.author_unique_id;
+  const busy = startDownload.isPending || createProject.isPending;
+  const allSelected = episodes.length > 0 && selected.size === episodes.length;
+  const selectedEpisodes = episodes.filter((episode) => selected.has(episode.ep));
+
+  const toggleAll = () => {
+    setSelected(
+      allSelected
+        ? new Set()
+        : new Set(episodes.slice(0, MAX_DOWNLOAD_EPISODES).map((episode) => episode.ep)),
+    );
+  };
+
+  const toggleEpisode = (ep: number) => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(ep)) next.delete(ep);
+      else if (next.size < MAX_DOWNLOAD_EPISODES) next.add(ep);
+      return next;
+    });
+  };
+
+  const handleDownload = (batch: TrendingEpisode[]) => {
+    if (batch.length === 0 || batch.length > MAX_DOWNLOAD_EPISODES || sourceUnavailable || busy || submitting.current) return;
+    submitting.current = true;
+    const payload = {
+      drama_id: drama.drama_id,
+      title: drama.title,
+      episodes: batch.map((episode) => ({
+        ep: episode.ep,
+        item_id: episode.item_id,
+        author_unique_id: drama.author_unique_id,
+      })),
+    };
+    const submit = (id: number) =>
+      startDownload.mutate(
+        { ...payload, project_id: id },
+        {
+          onSuccess: (result) => setJobId(result.job_id),
+          onError: () => { submitting.current = false; },
+        },
+      );
+
+    // 重试时复用已建项目，避免重复创建
+    if (projectId !== null) {
+      submit(projectId);
+      return;
+    }
+    // 先建项目再下载，完成后「查看项目」有明确落点
+    createProject.mutate(
+      { title: drama.title },
+      {
+        onSuccess: (project) => {
+          setProjectId(project.id);
+          submit(project.id);
+        },
+        onError: () => { submitting.current = false; },
+      },
+    );
+  };
+
+  const job = jobQuery.data;
+  const started = jobId !== null;
+  const completed = job?.status === "done";
+  const failed = job?.status === "failed";
+  const progress =
+    job && job.total > 0 ? Math.round((job.done / job.total) * 100) : 0;
+  const jobItems = [...(job?.items ?? [])].sort((a, b) => a.ep - b.ep);
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) onClose();
+      }}
+    >
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="truncate pr-6">{drama.title}</DialogTitle>
+          <DialogDescription className="truncate">
+            @{drama.author}
+          </DialogDescription>
+        </DialogHeader>
+
+        {started ? (
+          <>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs text-(--color-muted)">
+                <span>
+                  {job ? `已完成 ${job.done}/${job.total}` : "正在获取进度"}
+                </span>
+                <span className="tabular-nums">{progress}%</span>
+              </div>
+              <Progress
+                value={progress}
+                className="h-1.5"
+                indicatorClassName={
+                  failed
+                    ? "bg-red-500"
+                    : completed
+                      ? "bg-emerald-500"
+                      : "bg-sky-500"
+                }
+              />
+            </div>
+
+            {jobQuery.isError ? (
+              <ErrorNotice
+                message={errorMessage(jobQuery.error)}
+                onRetry={() => void jobQuery.refetch()}
+              />
+            ) : jobQuery.isPending ? (
+              <div className="flex h-32 items-center justify-center gap-2 text-sm text-(--color-muted)">
+                <Spinner />
+                加载下载进度
+              </div>
+            ) : (
+              <div className="-mx-1 max-h-64 space-y-0.5 overflow-y-auto pr-1">
+                {jobItems.map((item) => (
+                  <JobItemRow key={item.ep} item={item} />
+                ))}
+              </div>
+            )}
+
+            <DialogFooter>
+              {failed ? (
+                <>
+                  <Button type="button" variant="outline" onClick={onClose}>
+                    关闭
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      submitting.current = false;
+                      startDownload.reset();
+                      setJobId(null);
+                    }}
+                  >
+                    重新下载
+                  </Button>
+                </>
+              ) : completed ? (
+                <>
+                  <span className="flex items-center gap-1.5 text-xs text-emerald-600 sm:mr-auto">
+                    <CheckCircle2 size={14} aria-hidden="true" />
+                    已加入项目
+                  </span>
+                  <Button type="button" variant="outline" onClick={onClose}>
+                    关闭
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() =>
+                      navigate(projectId !== null ? `/projects/${projectId}` : "/")
+                    }
+                  >
+                    查看项目
+                  </Button>
+                </>
+              ) : (
+                <Button type="button" variant="outline" onClick={onClose}>
+                  关闭
+                </Button>
+              )}
+            </DialogFooter>
+          </>
+        ) : (
+          <>
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-(--color-muted)">
+                {episodes.length > 0
+                  ? `${episodes.length} 集可选`
+                  : "选择剧集"}
+              </span>
+              {episodes.length > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={toggleAll}
+                >
+                  {allSelected ? "取消全选" : episodes.length > MAX_DOWNLOAD_EPISODES ? "选择列表前十集" : "全选"}
+                </Button>
+              )}
+            </div>
+
+            {episodesQuery.isPending ? (
+              <div className="flex h-32 items-center justify-center gap-2 text-sm text-(--color-muted)">
+                <Spinner />
+                加载选集
+              </div>
+            ) : episodesQuery.isError ? (
+              <ErrorNotice
+                message={errorMessage(episodesQuery.error)}
+                onRetry={() => void episodesQuery.refetch()}
+              />
+            ) : episodes.length === 0 ? (
+              <p className="py-8 text-center text-sm text-(--color-muted)">
+                暂无可下载剧集
+              </p>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" size="sm" variant="outline"
+                    disabled={busy || sourceUnavailable || firstTen.length === 0}
+                    onClick={() => handleDownload(firstTen)}>
+                    <Download />
+                    {missingFirstTen.length ? `下载前十集中的可用 ${firstTen.length} 集` : "一键下载前十集"}
+                  </Button>
+                  {missingFirstTen.length > 0 && (
+                    <span className="text-xs text-muted-foreground">第{missingFirstTen.join("、")}集不可用</span>
+                  )}
+                </div>
+                <div className="-mx-1 max-h-48 space-y-0.5 overflow-y-auto pr-1">
+                  {episodes.map((episode) => (
+                    <label
+                      key={episode.item_id}
+                      className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm hover:bg-(--color-panel)"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected.has(episode.ep)}
+                        disabled={busy || (!selected.has(episode.ep) && selectedEpisodes.length >= MAX_DOWNLOAD_EPISODES)}
+                        onChange={() => toggleEpisode(episode.ep)}
+                        className="size-4 accent-sky-600"
+                      />
+                      第{episode.ep}集
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {(createProject.error || startDownload.error) && (
+              <ErrorNotice
+                message={errorMessage(createProject.error ?? startDownload.error)}
+              />
+            )}
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
+                取消
+              </Button>
+              <Button
+                type="button"
+                onClick={() => handleDownload(selectedEpisodes)}
+                disabled={
+                  selectedEpisodes.length === 0 || sourceUnavailable || busy
+                }
+              >
+                {busy ? <Spinner /> : <Download />}
+                下载选中 {selectedEpisodes.length} 集
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function JobItemRow({ item }: { item: DownloadJobItem }) {
+  const meta = JOB_ITEM_META[item.status];
+  const Icon = meta.icon;
+
+  return (
+    <div className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm">
+      <span className="w-14 shrink-0 text-(--color-muted)">第{item.ep}集</span>
+      <span
+        className={`flex shrink-0 items-center gap-1.5 text-xs ${meta.className}`}
+      >
+        {item.status === "downloading" ? (
+          <Spinner size={12} />
+        ) : (
+          <Icon size={12} aria-hidden="true" />
+        )}
+        {meta.label}
+      </span>
+      {item.error && (
+        <span
+          className="min-w-0 flex-1 truncate text-right text-xs text-red-600"
+          title={item.error}
+        >
+          {item.error}
+        </span>
+      )}
+    </div>
+  );
+}

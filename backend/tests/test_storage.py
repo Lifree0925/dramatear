@@ -1,0 +1,95 @@
+"""离线验证数据目录迁移。"""
+
+import os
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from app.core.single_instance import lock_data_directory
+from app.core.storage import migrate_pending_storage, schedule_storage, storage_state
+
+
+def test_migration_copies_wal_and_rebases_only_managed_paths(tmp_path: Path):
+    source = tmp_path / "source"
+    source.mkdir()
+    target = tmp_path / "目标"
+    target.mkdir()
+    video = source / "videos" / "one.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"video")
+    for folder in ("work", "cache", "review_media"):
+        (source / folder).mkdir()
+        (source / folder / "asset").write_bytes(b"asset")
+    (source / "backend.lock").write_text("old token")
+    external = str(tmp_path / "external.mp4")
+    connection = sqlite3.connect(source / "dramatear.db")
+    try:
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("CREATE TABLE videos (id INTEGER PRIMARY KEY, file_path TEXT, original_path TEXT)")
+        connection.executemany(
+            "INSERT INTO videos VALUES (?, ?, ?)",
+            [(1, str(video), external), (2, "", str(video))],
+        )
+        connection.commit()
+        state = schedule_storage(source, source, str(target))
+        assert state["active_path"] == str(source)
+        assert state["pending_path"] == str(target)
+        active, locks = migrate_pending_storage(source, lock_data_directory)
+        try:
+            assert active == target
+            assert storage_state(source) == {
+                "active_path": str(target), "pending_path": None, "error": None,
+            }
+            assert (target / "videos" / video.name).read_bytes() == b"video"
+            assert video.read_bytes() == b"video"
+            for folder in ("work", "cache", "review_media"):
+                assert (target / folder / "asset").read_bytes() == b"asset"
+            assert not (target / "backend.lock").exists()
+            with sqlite3.connect(target / "dramatear.db") as target_db:
+                assert target_db.execute("SELECT * FROM videos ORDER BY id").fetchall() == [
+                    (1, str(target / "videos" / video.name), external),
+                    (2, "", str(target / "videos" / video.name)),
+                ]
+        finally:
+            for lock in locks:
+                os.close(lock)
+    finally:
+        connection.close()
+
+
+def test_destination_becoming_nonempty_preserves_original_data(tmp_path: Path):
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    schedule_storage(source, source, str(target))
+    target.mkdir()
+    (target / "existing").write_text("保留")
+    active, locks = migrate_pending_storage(source, lock_data_directory)
+    try:
+        assert active == source
+        assert storage_state(source)["pending_path"] is None
+        assert "请选择空目录" in storage_state(source)["error"]
+        assert (target / "existing").read_text() == "保留"
+    finally:
+        for lock in locks:
+            os.close(lock)
+    with pytest.raises(ValueError, match="重叠"):
+        schedule_storage(source, source, str(source / "subfolder"))
+
+
+def test_missing_active_directory_does_not_create_empty_database(tmp_path: Path):
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    schedule_storage(source, source, str(target))
+    with sqlite3.connect(source / "dramatear.db") as db:
+        db.execute("CREATE TABLE marker (id INTEGER PRIMARY KEY)")
+    active, locks = migrate_pending_storage(source, lock_data_directory)
+    for lock in locks:
+        os.close(lock)
+    assert active == target
+
+    target.rename(tmp_path / "disconnected")
+    with pytest.raises(RuntimeError, match="当前数据目录不可用或数据库缺失"):
+        migrate_pending_storage(source, lock_data_directory)
+    assert not target.exists()
+    assert storage_state(source)["active_path"] == str(target)

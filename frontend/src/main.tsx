@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
+import { initializeBackend } from "./lib/backendConnection";
 import { Button } from "./components/ui/button";
 import { TooltipProvider } from "./components/ui/tooltip";
 import "./index.css";
@@ -42,7 +43,8 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { failed: bool
   }
 }
 
-createRoot(document.getElementById("root")!).render(
+const root = createRoot(document.getElementById("root")!);
+initializeBackend().then(() => root.render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={300}>
@@ -54,4 +56,9 @@ createRoot(document.getElementById("root")!).render(
       </TooltipProvider>
     </QueryClientProvider>
   </StrictMode>,
-);
+)).catch(() => root.render(
+  <main className="grid h-screen place-content-center gap-3">
+    <p>无法连接桌面后端</p>
+    <Button onClick={() => location.reload()}>重新连接</Button>
+  </main>,
+));

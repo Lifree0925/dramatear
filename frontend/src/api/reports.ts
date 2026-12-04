@@ -1,7 +1,7 @@
 /** 拆解报告与爆款库 API：审核状态、入库/删除操作，类型严格对齐后端契约。 */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getJson, postJson } from "./client";
+import { ApiError, getJson, postJson } from "./client";
 
 export type ShowReviewStatus = "pending" | "approved";
 
@@ -13,6 +13,8 @@ export interface GenerateReportResult {
 }
 
 export interface ShowListItem {
+  project_id?: number | null;
+  video_id?: number | null;
   id: number;
   title: string;
   account: string | null;
@@ -24,7 +26,11 @@ export interface ShowListItem {
 }
 
 export interface ShowDetail {
+  project_id?: number | null;
+  video_id?: number | null;
   id: number;
+  task_id?: number | null;
+  has_review?: boolean;
   title: string;
   account: string | null;
   meta: Record<string, unknown>;
@@ -63,6 +69,8 @@ export function useShow(id: number) {
     queryKey: showKeys.detail(id),
     queryFn: () => getJson<ShowDetail>(`/shows/${id}`),
     enabled: Number.isInteger(id) && id > 0,
+    retry: (count, error) =>
+      !(error instanceof ApiError && error.status === 409) && count < 3,
   });
 }
 

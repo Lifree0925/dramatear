@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Integer, String, Text, func
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -31,6 +31,11 @@ class ModelSettings(Base):
 
     # 结构：{"l1_vision": {...}, "l2_l4_text": {...}}
     layer_overrides: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+
+    # 开启后每集锚点生成完、L1 开始前暂停任务，等用户在前端确认角色后再继续
+    anchor_review: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0"
+    )
 
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

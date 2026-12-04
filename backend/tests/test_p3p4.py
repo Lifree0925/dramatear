@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,10 +23,17 @@ from app.models.card import Card
 from app.models.debt import Debt
 from app.models.hook import Hook
 from app.models.show import Show
+from app.models.task import Task
 from app.models.template import Template
 from app.models.video import Video
 from app.pipeline.p3_render.render import render_report
 from app.pipeline.p4_library.library import build_show
+
+
+@pytest.fixture(autouse=True)
+def _offline_ranking(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 报告渲染单测不依赖内网榜单，简介走元数据/「未公开」兜底。
+    monkeypatch.setattr(settings, "ranking_api_base", "")
 
 
 # ---------- 构造卡片与视频 ----------
@@ -220,8 +226,12 @@ def test_render_report_contains_required_sections_and_quality_notes() -> None:
     assert "9. 集末钩子怎么留" in report
 
     # 数据卡缺字段必须标未公开，不能编造
-    assert "| 发布节奏 | 未公开 |" in report
+    assert "| 简介 | 未公开 |" in report
     assert "| 播放量 | 未公开 |" in report
+    for removed in ("剧名", "账号", "总集数", "发布节奏", "制作类型"):
+        assert f"| {removed} |" not in report
+    for kept in ("单集时长", "播放量", "点赞", "收藏", "题材标签"):
+        assert f"| {kept} |" in report
 
     # 质量声明：ASR 待核、画面已观察、单集样本
     assert "ASR 待核" in report
@@ -278,7 +288,10 @@ def _add_video(session: Session, video_id: int, title: str) -> Video:
 def test_build_show_extracts_hooks_debts_and_is_idempotent(engine) -> None:
     with Session(engine) as session:
         video = _add_video(session, 1, "冰球队长与书呆子女孩")
-        show = build_show(video, _cards(), "revision-1", session)
+        task = Task(video_id=video.id, status="done", stage="done")
+        session.add(task)
+        session.flush()
+        show = build_show(video, _cards(), "revision-1", session, task_id=task.id)
 
         assert show.video_id == 1
         assert show.title == "冰球队长与书呆子女孩"
@@ -301,7 +314,7 @@ def test_build_show_extracts_hooks_debts_and_is_idempotent(engine) -> None:
         assert session.scalar(select(func.count()).select_from(Card)) == 4
 
         show_id = show.id
-        rebuilt = build_show(video, _cards(), "revision-2", session)
+        rebuilt = build_show(video, _cards(), "revision-2", session, task_id=task.id)
         assert rebuilt.id == show_id
         assert session.scalar(select(func.count()).select_from(Show)) == 1
         assert session.scalar(select(func.count()).select_from(Hook)) == 1
@@ -330,15 +343,19 @@ def test_show_search_matches_title_hook_and_card_text(engine) -> None:
     with Session(engine) as session:
         video_1 = _add_video(session, 1, "冰球队长与书呆子女孩")
         video_2 = _add_video(session, 2, "都市复仇短剧")
-        build_show(video_1, _cards(), "report-1", session)
+        first_task = Task(video_id=video_1.id, status="done", stage="done")
+        second_task = Task(video_id=video_2.id, status="done", stage="done", review_json={"items": [{"id": "one"}]})
+        session.add_all([first_task, second_task])
+        session.flush()
+        build_show(video_1, _cards(), "report-1", session, task_id=first_task.id)
 
         cards_2 = _cards()
         cards_2["l2"]["ending_hook"]["category"] = "反转"
         cards_2["l2"]["beats"][0]["summary"] = "秘密孩子身份曝光。"
-        build_show(video_2, cards_2, "report-2", session)
+        build_show(video_2, cards_2, "report-2", session, task_id=second_task.id)
+        second_task_id = second_task.id
 
     client = _client(engine)
-    # 新报告默认 pending，爆款库默认列表只含 approved；检索语义用 status=all 验证
     rows = client.get("/api/shows", params={"status": "all"}).json()
     assert [row["title"] for row in rows] == ["都市复仇短剧", "冰球队长与书呆子女孩"]
     first = rows[0]
@@ -347,6 +364,7 @@ def test_show_search_matches_title_hook_and_card_text(engine) -> None:
         "title",
         "account",
         "project_id",
+        "video_id",
         "partial",
         "review_status",
         "hook_categories",
@@ -354,7 +372,7 @@ def test_show_search_matches_title_hook_and_card_text(engine) -> None:
         "created_at",
     }
     assert first["project_id"] is None
-    assert first["review_status"] == "pending"
+    assert first["review_status"] == "approved"
     assert first["hook_categories"] == ["反转"]
     assert first["engines"] == ["逆袭"]
     assert isinstance(first["created_at"], str)
@@ -388,91 +406,37 @@ def test_show_search_matches_title_hook_and_card_text(engine) -> None:
 
     detail = client.get(f"/api/shows/{first['id']}").json()
     assert detail["report"] == "report-2"
+    assert detail["task_id"] == second_task_id
+    assert detail["has_review"] is True
     assert detail["meta"]["account"] == "@afterdarkdramas"
     assert client.get("/api/shows/9999").status_code == 404
 
 
-def test_generate_report_uses_existing_cards_and_is_idempotent(engine, tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(settings, "data_dir", tmp_path)
+def test_generate_report_points_to_waiting_task(engine) -> None:
     with Session(engine) as session:
-        _add_video(session, 1, "冰球队长与书呆子女孩")
-
-    work_dir = tmp_path / "work" / "1"
-    cards_dir = work_dir / "cards"
-    cards_dir.mkdir(parents=True)
-    cards = _cards()
-    for layer, filename in (
-        ("l1", "l1.json"),
-        ("l2", "l2.json"),
-        ("l3", "l3.json"),
-        ("l4", "l4.json"),
-    ):
-        (cards_dir / filename).write_text(
-            json.dumps(cards[layer], ensure_ascii=False), encoding="utf-8"
-        )
-    (work_dir / "episodes.json").write_text(
-        json.dumps(
-            {
-                "ep": 1,
-                "coverage_level": "high",
-                "subtitle_sources": ["asr"],
-                "asr_pending_review": True,
-                "scenes": [],
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-
-    client = _client(engine)
-    response = client.post("/api/videos/1/report")
-    assert response.status_code == 200
-    body = response.json()
-    assert set(body) == {"show_id", "report", "partial", "title"}
-    assert body["partial"] is True
-    assert body["title"] == "冰球队长与书呆子女孩"
-    assert "## 质量声明" in body["report"]
-
-    again = client.post("/api/videos/1/report")
-    assert again.status_code == 200
-    assert again.json()["show_id"] == body["show_id"]
-    # 新报告默认待审核，默认爆款库列表看不到；status=all 才能确认入库幂等
-    assert client.get("/api/shows").json() == []
-    assert len(client.get("/api/shows", params={"status": "all"}).json()) == 1
-
-
-def test_generate_report_without_model_config_returns_409(engine, tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(settings, "data_dir", tmp_path)
-    with Session(engine) as session:
-        _add_video(session, 1, "冰球队长与书呆子女孩")
-
-    work_dir = tmp_path / "work" / "1"
-    (work_dir / "frames").mkdir(parents=True)
-    (work_dir / "episodes.json").write_text(
-        json.dumps(
-            {
-                "ep": 1,
-                "coverage_level": "high",
-                "scenes": [
-                    {
-                        "id": "EP1-S1",
-                        "start": 0.0,
-                        "end": 4.0,
-                        "subtitle": ["你走吧"],
-                        "asr_text": "你走吧",
-                        "frames": [],
-                    }
-                ],
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
+        video = _add_video(session, 1, "冰球队长与书呆子女孩")
+        task = Task(video_id=video.id, status="waiting", stage="awaiting_report_review")
+        session.add(task)
+        session.commit()
+        task_id = task.id
 
     client = _client(engine)
     response = client.post("/api/videos/1/report")
     assert response.status_code == 409
-    assert response.json()["detail"] == "请先在设置页配置模型服务"
+    assert response.json()["detail"] == {
+        "task_id": task_id, "message": "报告须在拆解任务中审核通过后生成",
+    }
+    with Session(engine) as session:
+        assert session.scalar(select(Show)) is None
+
+
+def test_generate_report_without_review_task_returns_409(engine) -> None:
+    with Session(engine) as session:
+        _add_video(session, 1, "冰球队长与书呆子女孩")
+
+    response = _client(engine).post("/api/videos/1/report")
+    assert response.status_code == 409
+    assert response.json()["detail"]["task_id"] is None
 
 
 def test_generate_report_missing_video_returns_404(engine) -> None:

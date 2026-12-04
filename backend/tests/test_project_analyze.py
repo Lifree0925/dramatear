@@ -32,6 +32,7 @@ from app.pipeline.p2_analyze.analyze_project import (
     analyze_project,
     project_cards_dir,
 )
+from app.pipeline.p2_analyze.char_anchors import AnchorLibrary
 from app.pipeline.p2_analyze.provider import ProviderError
 from app.pipeline.p2_analyze.schemas import (
     ArcCard,
@@ -74,15 +75,17 @@ def session_factory(engine):
 @pytest.fixture(autouse=True)
 def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "data_dir", tmp_path)
+    # 报告渲染单测不依赖内网榜单，简介走元数据/「未公开」兜底。
+    monkeypatch.setattr(settings, "ranking_api_base", "")
 
 
 def _evidence(ep: int = 1) -> EvidenceRef:
     return EvidenceRef(ep=ep, t=(0.0, 4.0), frames=[f"ep{ep}_s1_0.jpg"])
 
 
-def _scene_card() -> SceneCard:
+def _scene_card(scene_id: str = "EP1-S1", ep: int = 1) -> SceneCard:
     return SceneCard(
-        scene_id="EP1-S1",
+        scene_id=scene_id,
         who=["角色A"],
         location="客厅/白天",
         physical_action="角色A站在门边",
@@ -91,7 +94,7 @@ def _scene_card() -> SceneCard:
         shot_type="中景",
         on_screen_text=OnScreenText(burned_subtitle="", ui_overlay=""),
         review=False,
-        evidence=_evidence(),
+        evidence=_evidence(ep),
     )
 
 
@@ -167,17 +170,51 @@ def _install_fake_llm(
     calls: list[str],
     *,
     fail_model: type | None = None,
+    anchor_prompts: list[str] | None = None,
+    l34_prompts: list[tuple[str, str]] | None = None,
 ) -> None:
     class FakeLLMClient:
         def __init__(self, cfg) -> None:
             self.layer = getattr(cfg, "layer", "")
 
-        def chat_json(self, messages, model, temperature=0.0):
+        def chat_json(self, messages, model, temperature=0.0, **kwargs):
             calls.append(model.__name__)
+            if model is AnchorLibrary and anchor_prompts is not None:
+                anchor_prompts.append(
+                    json.dumps(messages[1]["content"], ensure_ascii=False)
+                )
+            if model in (ArcCard, ShowCard) and l34_prompts is not None:
+                l34_prompts.append(
+                    (model.__name__, json.dumps(messages, ensure_ascii=False))
+                )
             if fail_model is not None and model is fail_model:
                 raise ProviderError(f"模拟 {model.__name__} 调用失败")
+            if model is AnchorLibrary:
+                return [
+                    {
+                        "char_key": "角色A",
+                        "desc": "短发男生，深色外套",
+                        "ref_frame": "ep1_s1_0.jpg",
+                    }
+                ]
             if model is SceneCard:
-                return _scene_card()
+                # L1 消息末尾才是本场景帧与提示；参照图消息可能排在其前
+                user_content = messages[-1]["content"]
+                text = (
+                    user_content
+                    if isinstance(user_content, str)
+                    else "".join(
+                        part.get("text", "")
+                        for part in user_content
+                        if isinstance(part, dict)
+                    )
+                )
+                scene_match = re.search(r"场景：(EP\d+-S\d+)", text)
+                ep_match = re.search(r"集号：(\d+)", text)
+                return _scene_card(
+                    scene_match.group(1) if scene_match else "EP1-S1",
+                    int(ep_match.group(1)) if ep_match else 1,
+                )
             if model is EpisodeCard:
                 match = re.search(r'"ep":\s*(\d+)', messages[1]["content"])
                 return _episode_card(int(match.group(1)) if match else 1)
@@ -307,6 +344,82 @@ def test_analyze_project_runs_episodes_and_aggregates(
     assert calls.count("ShowCard") == 1
 
 
+def test_project_episode_numbering_stays_consistent_with_episodes_json(
+    engine, monkeypatch
+) -> None:
+    project_id, video_ids = _create_project(engine)
+    # P1 对每集都写本集视角的 EP1，项目集号只能由编排层覆写
+    for ep, video_id in enumerate(video_ids, start=1):
+        _prepare_episode(video_id, ep)
+    _install_fake_llm(monkeypatch, [])
+
+    with Session(engine) as db:
+        analyze_project(db.get(Project, project_id), db, SnapshotSettingsSession({}))
+
+    for ep, video_id in enumerate(video_ids, start=1):
+        work = settings.data_dir / "work" / str(video_id)
+        episodes = json.loads((work / "episodes.json").read_text(encoding="utf-8"))
+        l1 = json.loads((work / "cards" / "l1.json").read_text(encoding="utf-8"))
+        assert episodes["ep"] == ep
+        assert [scene["id"] for scene in episodes["scenes"]] == [f"EP{ep}-S1"]
+        # 前端按 scene_id 关联 episodes 的帧列表，两侧 ID 必须逐项一致
+        assert [card["scene_id"] for card in l1["cards"]] == [
+            scene["id"] for scene in episodes["scenes"]
+        ]
+
+
+def test_analyze_project_realigns_legacy_episodes_json_on_resume(
+    engine, monkeypatch
+) -> None:
+    project_id, video_ids = _create_project(engine)
+    for ep, video_id in enumerate(video_ids, start=1):
+        _prepare_episode(video_id, ep)
+    calls: list[str] = []
+    _install_fake_llm(monkeypatch, calls)
+    with Session(engine) as db:
+        analyze_project(db.get(Project, project_id), db, SnapshotSettingsSession({}))
+
+    # 模拟修复前的现网产物：集卡已是项目集号，episodes.json 仍是 EP1
+    for video_id in video_ids:
+        path = settings.data_dir / "work" / str(video_id) / "episodes.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["ep"] = 1
+        for index, scene in enumerate(payload["scenes"], start=1):
+            scene["id"] = f"EP1-S{index}"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    calls.clear()
+    with Session(engine) as db:
+        analyze_project(db.get(Project, project_id), db, SnapshotSettingsSession({}))
+
+    # 续跑复用集卡不再调模型，但 episodes.json 必须按项目集号补正
+    assert "EpisodeCard" not in calls
+    for ep, video_id in enumerate(video_ids, start=1):
+        path = settings.data_dir / "work" / str(video_id) / "episodes.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        assert payload["ep"] == ep
+        assert [scene["id"] for scene in payload["scenes"]] == [f"EP{ep}-S1"]
+
+
+def test_project_l34_prompts_carry_l1_character_names(engine, monkeypatch) -> None:
+    project_id, video_ids = _create_project(engine)
+    for ep, video_id in enumerate(video_ids, start=1):
+        _prepare_episode(video_id, ep)
+    l34_prompts: list[tuple[str, str]] = []
+    _install_fake_llm(monkeypatch, [], l34_prompts=l34_prompts)
+
+    with Session(engine) as db:
+        analyze_project(db.get(Project, project_id), db, SnapshotSettingsSession({}))
+
+    by_model = dict(l34_prompts)
+    # L3/L4 输入只有 L2 集卡，角色键必须由编排层从 L1 卡带过去
+    assert "角色键集合" in by_model["ArcCard"]
+    assert "EP1：角色A" in by_model["ArcCard"]
+    assert "EP2：角色A" in by_model["ArcCard"]
+    assert "角色键集合" in by_model["ShowCard"]
+    assert "禁止「男生」「女生」「男主」「女主」" in by_model["ShowCard"]
+
+
 def test_analyze_project_resumes_and_skips_completed_episodes(
     engine, monkeypatch
 ) -> None:
@@ -355,6 +468,48 @@ def test_analyze_project_resumes_and_skips_completed_episodes(
     assert calls.count("ShowCard") == 0
 
 
+def test_analyze_project_reuses_and_accumulates_character_registry(
+    engine, monkeypatch
+) -> None:
+    project_id, video_ids = _create_project(engine)
+    for ep, video_id in enumerate(video_ids, start=1):
+        _prepare_episode(video_id, ep)
+    calls: list[str] = []
+    anchor_prompts: list[str] = []
+    _install_fake_llm(monkeypatch, calls, anchor_prompts=anchor_prompts)
+
+    with Session(engine) as db:
+        analyze_project(db.get(Project, project_id), db, SnapshotSettingsSession({}))
+
+    # 第一集没有已知角色；第二集必须拿到第一集建立的项目角色键
+    assert len(anchor_prompts) == 2
+    assert "项目已知角色" not in anchor_prompts[0]
+    assert "已知角色 角色A = 短发男生，深色外套（参照图见下）" in anchor_prompts[1]
+
+    registry_path = (
+        settings.data_dir / "work" / f"project_{project_id}" / "char_anchors.json"
+    )
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    assert registry["project_id"] == project_id
+    assert len(registry["characters"]) == 1
+    entry = registry["characters"][0]
+    assert entry["char_key"] == "角色A"
+    assert entry["desc"] == "短发男生，深色外套"
+    assert [(item["video_id"], item["ep_no"]) for item in entry["appearances"]] == [
+        (video_ids[0], 1),
+        (video_ids[1], 2),
+    ]
+
+    # 全部续跑：从集级锚点缓存回填注册表也不能重复累积
+    with Session(engine) as db:
+        analyze_project(db.get(Project, project_id), db, SnapshotSettingsSession({}))
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    assert [(item["video_id"], item["ep_no"]) for item in registry["characters"][0]["appearances"]] == [
+        (video_ids[0], 1),
+        (video_ids[1], 2),
+    ]
+
+
 # ---------- Worker 质量门 ----------
 
 
@@ -398,7 +553,7 @@ def test_worker_project_fails_when_l3_fails(engine, session_factory, monkeypatch
     assert "模拟 ArcCard 调用失败" in task.error
 
 
-def test_worker_project_runs_to_done_and_builds_project_show(
+def test_worker_project_waits_for_report_review(
     engine, session_factory, monkeypatch
 ) -> None:
     project_id, video_ids = _create_project(engine)
@@ -412,31 +567,57 @@ def test_worker_project_runs_to_done_and_builds_project_show(
 
     task = _read_task(session_factory, task_id)
     assert (task.status, task.stage, task.progress, task.error) == (
-        "done",
-        "done",
-        100,
+        "waiting",
+        "awaiting_report_review",
+        85,
         None,
     )
+    assert task.review_json
     with session_factory() as db:
-        show = db.execute(
-            select(Show).where(Show.project_id == project_id)
-        ).scalar_one()
-        assert show.video_id is None
-        assert show.title == "双集测试剧"
-        assert show.review_status == "pending"
-        assert show.partial is False
-        assert "### 第 1 集" in show.report_md
-        assert "### 第 2 集" in show.report_md
-        assert show.report_json["meta"]["total_episodes"] == 2
+        assert db.scalar(select(Show).where(Show.project_id == project_id)) is None
 
-    # 任务列表：项目任务用 project.title，并关联到项目报告
     client = _client(engine)
     rows = client.get("/api/tasks").json()
     item = next(row for row in rows if row["id"] == task_id)
     assert item["video_id"] is None
     assert item["project_id"] == project_id
     assert item["video_title"] == "双集测试剧"
-    assert item["show_id"] == show.id
+    assert item["show_id"] is None
+
+
+def test_worker_realigns_legacy_episodes_before_skipping_analysis(
+    engine, session_factory, monkeypatch
+) -> None:
+    project_id, video_ids = _create_project(engine)
+    for ep, video_id in enumerate(video_ids, start=1):
+        _prepare_episode(video_id, ep)
+    calls: list[str] = []
+    _install_fake_llm(monkeypatch, calls)
+    with Session(engine) as db:
+        analyze_project(db.get(Project, project_id), db, SnapshotSettingsSession({}))
+
+    # 回退成修复前的现网状态：卡片齐全，episodes.json 仍是 EP1
+    for video_id in video_ids:
+        path = settings.data_dir / "work" / str(video_id) / "episodes.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["ep"] = 1
+        for index, scene in enumerate(payload["scenes"], start=1):
+            scene["id"] = f"EP1-S{index}"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    calls.clear()
+    task_id = _add_project_task(engine, project_id)
+    assert TaskWorker(session_factory=session_factory).run_once() is True
+
+    # 旧产物不能算「已就绪」而被跳过；重跑只补集号对齐，不调模型
+    assert calls == []
+    task = _read_task(session_factory, task_id)
+    assert (task.status, task.stage) == ("waiting", "awaiting_report_review")
+    for ep, video_id in enumerate(video_ids, start=1):
+        path = settings.data_dir / "work" / str(video_id) / "episodes.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        assert payload["ep"] == ep
+        assert [scene["id"] for scene in payload["scenes"]] == [f"EP{ep}-S1"]
 
 
 # ---------- 渲染结构 ----------
@@ -493,8 +674,9 @@ def test_render_project_report_contains_every_episode_and_ledgers() -> None:
     assert "### 第 2 集" in report
     assert "| B1 | 0–4s | EP1 的节拍。 | EP1-S1 |" in report
     assert "| B1 | 0–4s | EP2 的节拍。 | EP2-S1 |" in report
-    # 数据卡总集数来自项目 meta，不按单集口径写「未公开」
-    assert "| 总集数 | 2 |" in report
+    # 数据卡不再展示总集数，简介缺失时统一写「未公开」
+    assert "| 总集数 |" not in report
+    assert "| 简介 | 未公开 |" in report
     # 多集口径：不再出现单集样本声明
     assert "多集样本（partial=false）" in report
     assert "单集样本（partial=true）" not in report
@@ -507,7 +689,7 @@ def test_render_project_report_contains_every_episode_and_ledgers() -> None:
 # ---------- 入库与接口 ----------
 
 
-def test_build_show_with_project_id_is_idempotent(engine) -> None:
+def test_build_show_keeps_project_reports_by_task(engine) -> None:
     project_id, _ = _create_project(engine)
     cards = {
         "l2": [
@@ -519,22 +701,22 @@ def test_build_show_with_project_id_is_idempotent(engine) -> None:
     }
     with Session(engine) as db:
         project = db.get(Project, project_id)
-        show = build_show(project, cards, "revision-1", db, project_id=project_id)
+        first_task = Task(project_id=project_id, status="done", stage="done")
+        second_task = Task(project_id=project_id, status="done", stage="done")
+        db.add_all([first_task, second_task])
+        db.flush()
+        show = build_show(project, cards, "revision-1", db, project_id=project_id, task_id=first_task.id)
+        rebuilt = build_show(project, cards, "revision-2", db, project_id=project_id, task_id=second_task.id)
+        assert show.id != rebuilt.id
         assert show.video_id is None
         assert show.project_id == project_id
         assert show.title == "双集测试剧"
-
-        rebuilt = build_show(project, cards, "revision-2", db, project_id=project_id)
-        assert rebuilt.id == show.id
-        assert db.scalar(select(Show).where(Show.project_id == project_id)) is not None
+        assert show.report_md == "revision-1"
+        assert rebuilt.report_md == "revision-2"
+        assert show.review_status == rebuilt.review_status == "approved"
         show_id = show.id
 
     client = _client(engine)
-    pending = client.get("/api/shows", params={"status": "pending"}).json()
-    assert len(pending) == 1
-    assert pending[0]["id"] == show_id
-    assert pending[0]["project_id"] == project_id
-    # 单集报告的 project_id 仍为 NULL（回归）
     detail = client.get(f"/api/shows/{show_id}").json()
     assert detail["project_id"] == project_id
 

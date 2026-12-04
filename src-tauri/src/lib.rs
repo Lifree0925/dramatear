@@ -199,22 +199,6 @@ async fn pick_directory(app: AppHandle) -> Result<Option<String>, String> {
         .map(|path| path.to_string()))
 }
 
-/// 打开系统目录选择器，保存自定义数据目录（重启应用后生效）。
-#[tauri::command]
-async fn choose_data_dir(app: AppHandle) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
-
-    let picked = app.dialog().file().blocking_pick_folder();
-    let Some(path) = picked else {
-        return Ok(None);
-    };
-    let dir = path.to_string();
-    let mut config = load_config(&app);
-    config.data_dir = Some(dir.clone());
-    save_config(&app, &config)?;
-    Ok(Some(dir))
-}
-
 /// 由系统分配空闲端口（绑定 0 后立即释放，交给 sidecar 使用）。
 fn find_free_port() -> Option<u16> {
     TcpListener::bind(("127.0.0.1", 0))
@@ -253,11 +237,6 @@ fn load_config(app: &AppHandle) -> AppConfig {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
-}
-
-fn save_config(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
-    std::fs::write(config_path(app), text).map_err(|e| e.to_string())
 }
 
 /// 数据目录优先级：DT_DATA_DIR 环境变量 > config.json > 系统应用数据目录。
@@ -585,7 +564,6 @@ pub fn run() {
             get_backend_status,
             restart_backend,
             get_storage_info,
-            choose_data_dir,
             pick_directory,
             save_text_file,
             save_file_base64
