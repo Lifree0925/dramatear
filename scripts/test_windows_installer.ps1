@@ -46,24 +46,13 @@ function Find-InstallerDataPage {
   if ($Process.HasExited -or $Process.MainWindowHandle -eq [IntPtr]::Zero) { return $null }
   $window = [System.Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
   if (-not $window) { return $null }
-  $editCondition = [System.Windows.Automation.PropertyCondition]::new(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::Edit
-  )
-  $edit = $window.FindFirst(
+  $controls = $window.FindAll(
     [System.Windows.Automation.TreeScope]::Descendants,
-    $editCondition
+    [System.Windows.Automation.Condition]::TrueCondition
   )
-  if (-not $edit) { return $null }
-  $buttons = $window.FindAll(
-    [System.Windows.Automation.TreeScope]::Descendants,
-    [System.Windows.Automation.PropertyCondition]::new(
-      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-      [System.Windows.Automation.ControlType]::Button
-    )
-  )
-  foreach ($button in $buttons) {
-    if ($button.Current.Name -match "Browse|浏览") { return $window }
+  $names = @($controls | ForEach-Object { $_.Current.Name } | Where-Object { $_ })
+  if ($names -match "Browse|浏览" -and $names -match "Data location|数据位置") {
+    return $window
   }
   return $null
 }
@@ -133,6 +122,7 @@ try {
   # 3) 即使已有数据指针，覆盖安装仍必须显示数据位置页并保存新选择。
   Add-Type -AssemblyName UIAutomationClient
   Add-Type -AssemblyName UIAutomationTypes
+  Add-Type -AssemblyName System.Windows.Forms
   $bootstrapDir = Join-Path $env:APPDATA "com.dramatear.desktop"
   $choiceFile = Join-Path $bootstrapDir "data-location-choice.txt"
   $pointerFile = Join-Path $bootstrapDir "data-location.json"
@@ -153,29 +143,20 @@ try {
   )
   $selectedDataDir = Join-Path $workDir "interactive-selected-data"
   $interactiveProcess = Start-Process -FilePath $installerPath -PassThru
+  $installerShell = New-Object -ComObject WScript.Shell
   try {
     $deadline = [DateTime]::UtcNow.AddSeconds(300)
     $page = $null
+    $lastNavigation = [DateTime]::MinValue
     while ([DateTime]::UtcNow -lt $deadline -and -not $page) {
       $interactiveProcess.Refresh()
       if ($interactiveProcess.HasExited) { throw "安装程序在显示数据位置页之前退出" }
       $page = Find-InstallerDataPage $interactiveProcess
       if (-not $page) {
-        $windowHandle = if ($interactiveProcess.MainWindowHandle -ne [IntPtr]::Zero) {
-          [System.Windows.Automation.AutomationElement]::FromHandle($interactiveProcess.MainWindowHandle)
-        } else { $null }
-        if ($windowHandle) {
-          $controls = $windowHandle.FindAll(
-            [System.Windows.Automation.TreeScope]::Descendants,
-            [System.Windows.Automation.Condition]::TrueCondition
-          )
-          foreach ($control in $controls) {
-            if ($control.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
-                $control.Current.IsEnabled -and $control.Current.Name -match "Next|下一步|Install|安装") {
-              $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-              break
-            }
-          }
+        if (([DateTime]::UtcNow - $lastNavigation).TotalMilliseconds -ge 800 -and
+            $installerShell.AppActivate($interactiveProcess.Id)) {
+          [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+          $lastNavigation = [DateTime]::UtcNow
         }
         Start-Sleep -Milliseconds 300
       }
@@ -190,24 +171,19 @@ try {
     )
     $dataInput = $null
     foreach ($control in $allControls) {
-      if ($control.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit) {
+      try {
+        $control.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern) | Out-Null
         $dataInput = $control
         break
-      }
+      } catch {}
     }
     if (-not $dataInput) { throw "数据位置页缺少可编辑路径输入框" }
     $valuePattern = $dataInput.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     $valuePattern.SetValue($selectedDataDir)
-    $nextButton = $null
-    foreach ($control in $allControls) {
-      if ($control.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
-          $control.Current.IsEnabled -and $control.Current.Name -match "Next|下一步") {
-        $nextButton = $control
-        break
-      }
+    if (-not $installerShell.AppActivate($interactiveProcess.Id)) {
+      throw "无法聚焦安装器数据位置页"
     }
-    if (-not $nextButton) { throw "数据位置页缺少下一步按钮" }
-    $nextButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
     $choiceDeadline = [DateTime]::UtcNow.AddSeconds(10)
     while ([DateTime]::UtcNow -lt $choiceDeadline -and -not (Test-Path $choiceFile)) {
       Start-Sleep -Milliseconds 100
