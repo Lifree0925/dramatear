@@ -13,15 +13,15 @@ import { ErrorNotice } from "../States";
 
 const ACTIVE_META: { tone: TagTone; bar: string } = {
   tone: "info",
-  bar: "bg-sky-500",
+  bar: "bg-(--color-info)",
 };
 
 const STAGE_META: Partial<Record<TaskStage, { tone: TagTone; bar: string }>> = {
-  awaiting_report_review: { tone: "warning", bar: "bg-amber-500" },
-  awaiting_review: { tone: "warning", bar: "bg-amber-500" },
-  done: { tone: "success", bar: "bg-emerald-500" },
-  failed: { tone: "danger", bar: "bg-red-500" },
-  canceled: { tone: "neutral", bar: "bg-neutral-400" },
+  awaiting_report_review: { tone: "warning", bar: "bg-(--color-warning)" },
+  awaiting_review: { tone: "warning", bar: "bg-(--color-warning)" },
+  done: { tone: "success", bar: "bg-(--color-success)" },
+  failed: { tone: "danger", bar: "bg-(--color-danger)" },
+  canceled: { tone: "neutral", bar: "bg-(--color-border-strong)" },
 };
 
 function stageMeta(stage: TaskStage) {
@@ -36,9 +36,9 @@ export function TaskSummaryCard({ detail }: { detail: TaskDetail }) {
   const progressText = detail.progress_detail?.message || detail.stage_label;
 
   return (
-    <Card className="gap-3 p-4">
+    <Card className="gap-4 p-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight">
+        <h2 className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-[-0.01em]">
           {detail.video_title || "未命名视频"}
         </h2>
         <Tag tone={meta.tone}>{detail.stage_label}</Tag>
@@ -58,18 +58,23 @@ export function TaskSummaryCard({ detail }: { detail: TaskDetail }) {
         )}
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-3">
+          <span
+            className="min-w-0 truncate text-[11px] text-(--color-muted)"
+            title={progressText}
+          >
+            {progressText}
+          </span>
+          <span className="shrink-0 text-[13px] font-semibold tabular-nums">
+            {percent}%
+          </span>
+        </div>
         <Progress
           value={percent}
-          className="h-1.5 flex-1 bg-(--color-panel2)"
+          className="h-1.5 bg-(--color-panel2)"
           indicatorClassName={meta.bar}
         />
-        <span
-          className="max-w-[50%] shrink-0 truncate text-xs text-(--color-muted)"
-          title={progressText}
-        >
-          {progressText}
-        </span>
       </div>
 
       {detail.error && <ErrorNotice message={detail.error} />}

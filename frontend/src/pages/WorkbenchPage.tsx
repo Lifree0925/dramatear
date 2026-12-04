@@ -1,13 +1,17 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { ArrowRight, Clapperboard, FolderKanban, Plus } from "lucide-react";
-import { PageShell } from "../components/PageShell";
-import { ProjectStatusTag } from "../components/ProjectStatus";
-import { EmptyState, ErrorNotice, Spinner } from "../components/States";
-import { Badge } from "@/components/ui/badge";
+import {
+  Activity,
+  FileCheck2,
+  Flame,
+  FolderKanban,
+  HardDrive,
+  Library,
+  Plus,
+  Search,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -16,34 +20,223 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorNotice } from "@/components/States";
 import {
-  PROJECT_CAPACITY,
-  useCreateProject,
-  useProjects,
-  type ProjectSummary,
-} from "../api/projects";
-import { errorMessage, formatDateTime } from "../lib/format";
+  isActiveTask,
+  isAwaitingTaskReview,
+  useTasks,
+} from "../api/tasks";
+import { useCreateProject, useProjects } from "../api/projects";
+import { useShows } from "../api/reports";
+import { useTrendingDramas } from "../api/trending";
+import { errorMessage } from "../lib/format";
+import { cn } from "@/lib/utils";
+import {
+  LightTable,
+  type WorkbenchFocus,
+} from "../components/workbench/LightTable";
+import {
+  WorkbenchCard,
+  type CardTone,
+} from "../components/workbench/WorkbenchCard";
+import {
+  WorkbenchDrawer,
+  type DrawerKind,
+} from "../components/workbench/WorkbenchDrawer";
+import { CommandPalette } from "../components/workbench/CommandPalette";
+import {
+  PROJECT_LABEL,
+  buildActivity,
+  buildReviewItems,
+  latestTaskForProject,
+  shortTime,
+} from "../components/workbench/workbench-data";
+
+interface CardDef {
+  key: string;
+  label: string;
+  icon: typeof FileCheck2;
+  count?: number;
+  detail: string;
+  meta: string;
+  tone: CardTone;
+  onClick?: () => void;
+  to?: string;
+}
 
 export default function WorkbenchPage() {
   const navigate = useNavigate();
   const projectsQuery = useProjects();
+  const tasksQuery = useTasks();
+  const approvedQuery = useShows();
+  const pendingQuery = useShows("", "pending");
+  const trendingQuery = useTrendingDramas();
   const createProject = useCreateProject();
 
   const [createOpen, setCreateOpen] = useState(false);
   const [projectTitle, setProjectTitle] = useState("");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [drawer, setDrawer] = useState<DrawerKind | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
+  const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
 
   const projects = projectsQuery.data ?? [];
-  const showEmpty = projectsQuery.isSuccess && projects.length === 0;
+  const tasks = tasksQuery.data ?? [];
+  const approved = approvedQuery.data ?? [];
+  const pending = pendingQuery.data ?? [];
+  const trending = trendingQuery.data?.items ?? [];
+  const topTrending = trending[0];
+  const sortedProjects = [...projects].sort((a, b) =>
+    b.created_at.localeCompare(a.created_at),
+  );
+
+  const activeRuns = tasks
+    .filter(
+      (task) => !task.archived && isActiveTask(task) && !isAwaitingTaskReview(task),
+    )
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const reviewItems = buildReviewItems(tasks, pending);
+  const reviewCount = reviewItems.length;
+  const activity = buildActivity(
+    tasksQuery.data ?? [],
+    approvedQuery.data ?? [],
+    pendingQuery.data ?? [],
+    projectsQuery.data ?? [],
+  );
+  const totalEpisodes = projects.reduce(
+    (sum, project) => sum + project.video_count,
+    0,
+  );
+  const selectedRun =
+    activeRuns.find((task) => task.id === selectedRunId) ?? activeRuns[0] ?? null;
+  const selectedReview =
+    reviewItems.find((item) => item.id === selectedReviewId) ?? reviewItems[0];
+  const latestProject = sortedProjects[0] ?? null;
+
+  const loading =
+    projectsQuery.isPending ||
+    tasksQuery.isPending ||
+    approvedQuery.isPending ||
+    pendingQuery.isPending;
+  const error =
+    projectsQuery.error ??
+    tasksQuery.error ??
+    approvedQuery.error ??
+    pendingQuery.error;
+
+  let focus: WorkbenchFocus | null = null;
+  if (!loading) {
+    if (selectedRun) {
+      focus = { kind: "run", task: selectedRun, runs: activeRuns };
+    } else if (selectedReview) {
+      focus = {
+        kind: "review",
+        review: selectedReview,
+        items: reviewItems,
+        count: reviewCount,
+      };
+    } else {
+      focus = { kind: "idle", project: latestProject };
+    }
+  }
+
+  const topReview = reviewItems[0];
+  const topActivity = activity[0];
+  const latestProjectTask = latestProject
+    ? latestTaskForProject(tasks, latestProject.id)
+    : undefined;
+
+  const cards: CardDef[] = [
+    {
+      key: "review",
+      label: "待审核",
+      icon: FileCheck2,
+      count: reviewCount,
+      detail: topReview?.title ?? "没有待审核项",
+      meta: topReview
+        ? `${topReview.meta} · ${shortTime(topReview.date)}`
+        : "队列已清空",
+      tone: "warning",
+      onClick: () => setDrawer("review"),
+    },
+    {
+      key: "projects",
+      label: "项目",
+      icon: FolderKanban,
+      count: projects.length,
+      detail: latestProject?.title ?? "还没有项目",
+      meta: latestProject
+        ? `${latestProject.video_count}/10 集 · ${latestProjectTask?.stage_label ?? PROJECT_LABEL[latestProject.status]}`
+        : "新建一个项目开始",
+      tone: "neutral",
+      onClick: () => setDrawer("projects"),
+    },
+    {
+      key: "library",
+      label: "爆款库",
+      icon: Library,
+      count: approved.length,
+      detail: approved[0]?.title ?? "爆款库还是空的",
+      meta: approved[0]
+        ? `已入库 · ${shortTime(approved[0].created_at)}`
+        : "等待第一份报告",
+      tone: "success",
+      onClick: () => setDrawer("library"),
+    },
+    {
+      key: "trending",
+      label: "热播榜",
+      icon: Flame,
+      count: trending.length || undefined,
+      detail: topTrending?.title ?? "本周热播趋势",
+      meta: topTrending
+        ? `#${topTrending.rank} · ${topTrending.plays_label} 播放`
+        : "打开完整榜单",
+      tone: "accent",
+      to: "/trending",
+    },
+    {
+      key: "activity",
+      label: "最近活动",
+      icon: Activity,
+      count: activity.length,
+      detail: topActivity?.label ?? "还没有活动记录",
+      meta: topActivity
+        ? `${topActivity.meta} · ${shortTime(topActivity.time)}`
+        : "等待记录",
+      tone: "neutral",
+      onClick: () => setDrawer("activity"),
+    },
+    {
+      key: "system",
+      label: "本机",
+      icon: HardDrive,
+      detail: "SQLite · 本机",
+      meta: "模型、存储与版本",
+      tone: "success",
+      onClick: () => setDrawer("system"),
+    },
+  ];
+
   useEffect(() => {
     if (projectsQuery.isSuccess && isTauri()) {
       void invoke("mark_workbench_ready").catch(() => {});
     }
   }, [projectsQuery.isSuccess]);
-  const description =
-    projects.length > 0 ? `${projects.length} 个项目` : undefined;
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen(true);
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, []);
 
   const openCreate = () => {
+    setDrawer(null);
     createProject.reset();
     setProjectTitle("");
     setCreateOpen(true);
@@ -65,151 +258,225 @@ export default function WorkbenchPage() {
     );
   };
 
+  const retryAll = () => {
+    void projectsQuery.refetch();
+    void tasksQuery.refetch();
+    void approvedQuery.refetch();
+    void pendingQuery.refetch();
+  };
+
   return (
-    <PageShell
-      title="工作台"
-      description={description}
-      actions={
-        <Button type="button" onClick={openCreate}>
-          <Plus />
-          新建项目
-        </Button>
-      }
-    >
-      {showEmpty ? (
-        <EmptyState
-          icon={FolderKanban}
-          title="先新建项目，再在项目内导入视频"
-          action={
-            <Button type="button" onClick={openCreate}>
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="shrink-0 px-4 pt-4 pb-3 sm:px-6 lg:px-8">
+        <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center gap-x-4 gap-y-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2.5">
+              <h1 className="text-[20px] leading-none font-semibold tracking-[-0.02em] sm:text-[22px]">
+                工作台
+              </h1>
+              <span className="flex items-center gap-1.5 text-[10px] text-(--color-muted)">
+                <span
+                  className="size-1.5 rounded-full bg-(--color-success)"
+                  aria-hidden="true"
+                />
+                本地
+              </span>
+            </div>
+            <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-(--color-muted)">
+              <span>{loading ? "—" : projects.length} 个项目</span>
+              <span aria-hidden="true">·</span>
+              <span>{loading ? "—" : totalEpisodes} 集素材</span>
+              <span aria-hidden="true">·</span>
+              <span>{loading ? "—" : activeRuns.length} 个进行中</span>
+              <span aria-hidden="true">·</span>
+              <span>{loading ? "—" : reviewCount} 项待审核</span>
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="hidden h-8 w-56 items-center gap-2 rounded-lg border border-(--color-border) bg-(--color-surface) px-2.5 text-left text-[11px] text-(--color-muted) transition-colors hover:border-(--color-border-strong) hover:text-(--color-text) focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none sm:flex"
+            >
+              <Search size={14} aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">搜索项目、报告、任务</span>
+              <kbd className="rounded border border-(--color-border) bg-(--color-panel) px-1 py-0.5 font-mono text-[9px]">
+                Ctrl K
+              </kbd>
+            </button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="搜索工作区"
+              className="sm:hidden"
+            >
+              <Search />
+            </Button>
+            <Button type="button" variant="accent" onClick={openCreate}>
               <Plus />
               新建项目
             </Button>
-          }
-        />
-      ) : (
-        <section className="space-y-4">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-medium">项目</h2>
-            {projects.length > 0 && (
-              <Badge variant="secondary" className="text-(--color-muted)">
-                {projects.length}
-              </Badge>
-            )}
+          </div>
+        </div>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto xl:overflow-hidden">
+        <div className="mx-auto flex w-full max-w-[1440px] flex-col px-4 py-2 pb-8 sm:px-6 lg:px-8 xl:h-full xl:pb-4">
+          {error && (
+            <ErrorNotice
+              className="mb-3"
+              message={errorMessage(error)}
+              onRetry={retryAll}
+            />
+          )}
+
+          {/* 桌面工作台：灯台居中，六张工具卡环绕 */}
+          <div className="relative hidden min-h-[600px] flex-1 xl:block">
+            <svg
+              className="pointer-events-none absolute inset-0 h-full w-full text-(--color-border-strong)"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M 12 10 H 88 Q 97 10 97 50 Q 97 90 88 90 H 12 Q 3 90 3 50 Q 3 10 12 10"
+                fill="none"
+                stroke="currentColor"
+                strokeOpacity="0.42"
+                strokeWidth="1"
+                vectorEffect="non-scaling-stroke"
+              />
+            </svg>
+
+            <div className="absolute top-1/2 left-1/2 w-[min(46vw,600px)] -translate-x-1/2 -translate-y-1/2">
+              <LightTable
+                focus={focus}
+                onSelectRun={setSelectedRunId}
+                onSelectReview={setSelectedReviewId}
+                onOpenReview={() => setDrawer("review")}
+                onOpenProjects={() => setDrawer("projects")}
+                onCreateProject={openCreate}
+              />
+            </div>
+
+            {cards.map(({ key, ...card }, index) => {
+              const positions = [
+                "top-[2%] left-[2%]",
+                "top-[2%] right-[2%]",
+                "top-[38%] left-[1%]",
+                "top-[38%] right-[1%]",
+                "bottom-[2%] left-[2%]",
+                "bottom-[2%] right-[2%]",
+              ];
+              return (
+                <div
+                  key={key}
+                  className={cn(
+                    "absolute w-[220px] 2xl:w-[240px]",
+                    positions[index],
+                  )}
+                >
+                  <WorkbenchCard
+                    {...card}
+                    loading={loading}
+                    style={{ animationDelay: `${40 + index * 45}ms` }}
+                  />
+                </div>
+              );
+            })}
           </div>
 
-          {projectsQuery.isPending ? (
-            <ProjectGridSkeleton />
-          ) : projectsQuery.isError ? (
-            <ErrorNotice
-              message={errorMessage(projectsQuery.error)}
-              onRetry={() => void projectsQuery.refetch()}
-            />
-          ) : (
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              {projects.map((project) => (
-                <ProjectCard key={project.id} project={project} />
+          {/* 窄窗口：仍以灯台为先，工具卡在其后展开 */}
+          <div className="grid gap-3 xl:hidden">
+            <div className="min-w-0 sm:col-span-2">
+              <LightTable
+                focus={focus}
+                onSelectRun={setSelectedRunId}
+                onSelectReview={setSelectedReviewId}
+                onOpenReview={() => setDrawer("review")}
+                onOpenProjects={() => setDrawer("projects")}
+                onCreateProject={openCreate}
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:col-span-2 sm:grid-cols-2">
+              {cards.map(({ key, ...card }, index) => (
+                <WorkbenchCard
+                  key={key}
+                  {...card}
+                  loading={loading}
+                  style={{ animationDelay: `${40 + index * 45}ms` }}
+                />
               ))}
             </div>
-          )}
-        </section>
+          </div>
+        </div>
+      </div>
+
+      <WorkbenchDrawer
+        kind={drawer}
+        onClose={() => setDrawer(null)}
+        reviewItems={reviewItems}
+        projects={projects}
+        tasks={tasks}
+        approved={approved}
+        activity={activity}
+        running={activeRuns.length}
+        reviewCount={reviewCount}
+        loading={loading}
+        onCreateProject={openCreate}
+      />
+
+      {paletteOpen && (
+        <CommandPalette
+          projects={projects}
+          shows={approved}
+          tasks={tasks}
+          onCreateProject={() => {
+            setPaletteOpen(false);
+            openCreate();
+          }}
+          onClose={() => setPaletteOpen(false)}
+        />
       )}
 
-      <Dialog
-        open={createOpen}
-        onOpenChange={(open) => {
-          if (!createProject.isPending) setCreateOpen(open);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>新建项目</DialogTitle>
-          </DialogHeader>
-          <form onSubmit={handleCreate} className="space-y-4">
-            <Input
-              value={projectTitle}
-              onChange={(event) => setProjectTitle(event.target.value)}
-              placeholder="项目名称"
-              aria-label="项目名称"
-              autoFocus
-              maxLength={100}
-              disabled={createProject.isPending}
-            />
-            {createProject.error && (
-              <ErrorNotice message={errorMessage(createProject.error)} />
-            )}
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent className="sm:max-w-md">
+          <form onSubmit={handleCreate}>
+            <DialogHeader>
+              <DialogTitle>新建项目</DialogTitle>
+            </DialogHeader>
+            <div className="py-4">
+              <Input
+                value={projectTitle}
+                onChange={(event) => setProjectTitle(event.target.value)}
+                placeholder="剧名"
+                autoFocus
+                maxLength={80}
+                aria-label="项目名称"
+              />
+            </div>
             <DialogFooter>
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setCreateOpen(false)}
-                disabled={createProject.isPending}
               >
                 取消
               </Button>
               <Button
                 type="submit"
+                variant="accent"
                 disabled={!projectTitle.trim() || createProject.isPending}
               >
-                {createProject.isPending ? <Spinner /> : <Plus />}
-                新建项目
+                {createProject.isPending ? "创建中" : "创建项目"}
               </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
-    </PageShell>
-  );
-}
-
-function ProjectCard({ project }: { project: ProjectSummary }) {
-  return (
-    <Card className="group relative h-full gap-4 p-5 transition-shadow hover:shadow-sm hover:ring-foreground/20">
-      <Link
-        to={`/projects/${project.id}`}
-        aria-label={`打开项目 ${project.title}`}
-        className="absolute inset-0 rounded-xl focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-      />
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <h3 className="truncate text-sm font-medium">{project.title}</h3>
-          <p className="mt-1 text-xs text-(--color-muted)">
-            {formatDateTime(project.created_at)}
-          </p>
-        </div>
-        <ProjectStatusTag status={project.status} />
-      </div>
-      <div className="flex items-center justify-between text-xs text-(--color-muted)">
-        <span className="inline-flex items-center gap-1.5">
-          <Clapperboard size={14} />
-          {project.video_count}/{PROJECT_CAPACITY} 集
-        </span>
-        <div className="flex items-center gap-1.5">
-          <ArrowRight
-            size={14}
-            className="transition-transform group-hover:translate-x-0.5"
-          />
-        </div>
-      </div>
-    </Card>
-  );
-}
-
-function ProjectGridSkeleton() {
-  return (
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3" aria-hidden="true">
-      {Array.from({ length: 3 }, (_, index) => (
-        <Card key={index} className="gap-4 p-5">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 flex-1 space-y-2">
-              <Skeleton className="h-4 w-2/3" />
-              <Skeleton className="h-3 w-1/3" />
-            </div>
-            <Skeleton className="h-5 w-14 rounded-full" />
-          </div>
-          <Skeleton className="h-3 w-1/2" />
-        </Card>
-      ))}
     </div>
   );
 }

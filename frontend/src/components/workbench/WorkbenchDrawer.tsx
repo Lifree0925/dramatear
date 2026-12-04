@@ -1,0 +1,445 @@
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+import { Dialog as DialogPrimitive } from "radix-ui";
+import { useQuery } from "@tanstack/react-query";
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  Cpu,
+  Database,
+  HardDrive,
+  Inbox,
+  Plus,
+  X,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Tag } from "../Tag";
+import { APP_VERSION } from "../../lib/version";
+import { getJson } from "../../api/client";
+import { useModelSettings } from "../../api/settings";
+import type { ProjectSummary } from "../../api/projects";
+import type { ShowListItem } from "../../api/reports";
+import type { Task } from "../../api/tasks";
+import {
+  PROJECT_LABEL,
+  latestTaskForProject,
+  shortTime,
+  type ActivityEvent,
+  type ReviewItem,
+} from "./workbench-data";
+
+export type DrawerKind = "review" | "projects" | "library" | "activity" | "system";
+
+const TITLES: Record<DrawerKind, string> = {
+  review: "待审核",
+  projects: "项目",
+  library: "爆款库",
+  activity: "最近活动",
+  system: "本机状态",
+};
+
+function DrawerRow({
+  to,
+  title,
+  meta,
+  trailing,
+}: {
+  to: string;
+  title: string;
+  meta: ReactNode;
+  trailing?: ReactNode;
+}) {
+  return (
+    <Link
+      to={to}
+      className="group flex items-start gap-3 rounded-lg px-2.5 py-3 transition-colors hover:bg-(--color-panel) focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none"
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13px] leading-snug font-medium">
+          {title}
+        </span>
+        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-(--color-muted)">
+          {meta}
+        </span>
+      </span>
+      {trailing}
+      <ArrowUpRight
+        size={14}
+        aria-hidden="true"
+        className="mt-0.5 shrink-0 text-(--color-muted) opacity-0 transition-opacity group-hover:opacity-100"
+      />
+    </Link>
+  );
+}
+
+function EmptyState({ icon, label }: { icon: ReactNode; label: string }) {
+  return (
+    <div className="flex flex-col items-center gap-2 px-4 py-16 text-center">
+      <span className="text-(--color-muted)">{icon}</span>
+      <p className="text-xs text-(--color-muted)">{label}</p>
+    </div>
+  );
+}
+
+function DrawerSkeleton() {
+  return (
+    <div className="space-y-2 p-1">
+      {Array.from({ length: 4 }, (_, index) => (
+        <div key={index} className="rounded-lg px-2.5 py-3">
+          <span className="block h-3 w-3/5 animate-pulse rounded bg-(--color-panel2)" />
+          <span className="mt-2 block h-2.5 w-2/5 animate-pulse rounded bg-(--color-panel)" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ReviewList({ items }: { items: ReviewItem[] }) {
+  if (items.length === 0) {
+    return <EmptyState icon={<CheckCircle2 size={20} />} label="没有待审核项" />;
+  }
+  return (
+    <div className="space-y-0.5">
+      {items.map((item) => (
+        <DrawerRow
+          key={item.id}
+          to={item.to}
+          title={item.title}
+          meta={
+            <>
+              <Tag tone={item.kind === "task" ? "warning" : "info"}>
+                {item.meta}
+              </Tag>
+              <span className="font-mono tabular-nums">{shortTime(item.date)}</span>
+            </>
+          }
+        />
+      ))}
+    </div>
+  );
+}
+
+function ProjectList({
+  projects,
+  tasks,
+}: {
+  projects: ProjectSummary[];
+  tasks: Task[];
+}) {
+  if (projects.length === 0) {
+    return <EmptyState icon={<Inbox size={20} />} label="还没有项目" />;
+  }
+  const statusTone = {
+    draft: "neutral",
+    ready: "info",
+    analyzing: "accent",
+    done: "success",
+  } as const;
+  return (
+    <div className="space-y-0.5">
+      {[...projects]
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .map((project) => {
+          const task = latestTaskForProject(tasks, project.id);
+          const percent = Math.min(
+            100,
+            Math.round((project.video_count / 10) * 100),
+          );
+          return (
+            <DrawerRow
+              key={project.id}
+              to={`/projects/${project.id}`}
+              title={project.title}
+              meta={
+                <>
+                  <Tag tone={statusTone[project.status]}>
+                    {PROJECT_LABEL[project.status]}
+                  </Tag>
+                  <span className="font-mono tabular-nums">
+                    {project.video_count}/10 集
+                  </span>
+                  {task && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{task.stage_label}</span>
+                    </>
+                  )}
+                </>
+              }
+              trailing={
+                <span
+                  className="mt-1.5 hidden h-1 w-14 shrink-0 overflow-hidden rounded-full bg-(--color-panel2) sm:block"
+                  aria-hidden="true"
+                >
+                  <span
+                    className="block h-full rounded-full bg-(--color-accent-fill)"
+                    style={{ width: `${percent}%` }}
+                  />
+                </span>
+              }
+            />
+          );
+        })}
+    </div>
+  );
+}
+
+function LibraryList({ shows }: { shows: ShowListItem[] }) {
+  if (shows.length === 0) {
+    return <EmptyState icon={<Inbox size={20} />} label="爆款库还是空的" />;
+  }
+  return (
+    <div className="space-y-0.5">
+      {shows.map((show) => (
+        <DrawerRow
+          key={show.id}
+          to={`/reports/${show.id}`}
+          title={show.title}
+          meta={
+            <>
+              {show.engines.slice(0, 1).map((engine) => (
+                <Tag key={engine} tone="accent">
+                  {engine}
+                </Tag>
+              ))}
+              {show.partial && <Tag tone="warning">单集样本</Tag>}
+              <span className="font-mono tabular-nums">{shortTime(show.created_at)}</span>
+            </>
+          }
+        />
+      ))}
+    </div>
+  );
+}
+
+function ActivityList({ events }: { events: ActivityEvent[] }) {
+  if (events.length === 0) {
+    return <EmptyState icon={<Inbox size={20} />} label="还没有活动记录" />;
+  }
+  return (
+    <div className="space-y-0.5">
+      {events.map((event) => (
+        <DrawerRow
+          key={event.id}
+          to={event.to}
+          title={event.label}
+          meta={
+            <>
+              <span
+                className="inline-block size-1.5 rounded-full"
+                style={{ background: event.tone }}
+                aria-hidden="true"
+              />
+              <span>{event.meta}</span>
+              <span className="font-mono tabular-nums">{shortTime(event.time)}</span>
+            </>
+          }
+        />
+      ))}
+    </div>
+  );
+}
+
+interface StoragePayload {
+  active_path: string;
+  pending_path: string | null;
+}
+
+function SystemPanel({ running, review }: { running: number; review: number }) {
+  const modelQuery = useModelSettings();
+  const storageQuery = useQuery({
+    queryKey: ["settings", "storage"],
+    queryFn: () => getJson<StoragePayload>("/settings/storage"),
+  });
+  const model = modelQuery.data?.default_model;
+  const configured = model?.has_api_key === true;
+
+  return (
+    <div className="space-y-3">
+      <div className="rounded-xl border border-(--color-border) p-3.5">
+        <div className="flex items-center gap-2 text-[11px] text-(--color-muted)">
+          <Cpu size={14} aria-hidden="true" />
+          模型
+        </div>
+        <p className="mt-2 flex items-center gap-2 font-mono text-[12px]">
+          <span
+            className={
+              configured
+                ? "size-1.5 rounded-full bg-(--color-success)"
+                : "size-1.5 rounded-full bg-(--color-warning)"
+            }
+            aria-hidden="true"
+          />
+          <span className="truncate">{model?.model_name ?? "读取中"}</span>
+        </p>
+        <p className="mt-1 text-[10px] text-(--color-muted)">
+          {configured ? "API Key 已配置" : "尚未配置模型"}
+        </p>
+      </div>
+
+      <div className="rounded-xl border border-(--color-border) p-3.5">
+        <div className="flex items-center gap-2 text-[11px] text-(--color-muted)">
+          <HardDrive size={14} aria-hidden="true" />
+          数据目录
+        </div>
+        <p
+          className="mt-2 font-mono text-[10px] leading-relaxed break-all text-(--color-text)"
+          title={storageQuery.data?.active_path}
+        >
+          {storageQuery.data?.active_path ?? "读取中"}
+        </p>
+        <p className="mt-1 flex items-center gap-1.5 text-[10px] text-(--color-muted)">
+          <Database size={11} aria-hidden="true" />
+          SQLite · 数据留在本机
+        </p>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <div className="rounded-xl border border-(--color-border) p-3.5">
+          <p className="text-[10px] text-(--color-muted)">进行中</p>
+          <p className="mt-1 font-mono text-[22px] leading-none font-semibold tabular-nums">
+            {running}
+          </p>
+        </div>
+        <div className="rounded-xl border border-(--color-border) p-3.5">
+          <p className="text-[10px] text-(--color-muted)">待审核</p>
+          <p className="mt-1 font-mono text-[22px] leading-none font-semibold tabular-nums">
+            {review}
+          </p>
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-(--color-border) p-3.5">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="text-(--color-muted)">版本</span>
+          <span className="font-mono tabular-nums">v{APP_VERSION}</span>
+        </div>
+        <div className="mt-2 flex items-center justify-between text-[11px]">
+          <span className="text-(--color-muted)">存储</span>
+          <span>本机 SQLite</span>
+        </div>
+      </div>
+
+      <Button variant="outline" className="w-full justify-start" asChild>
+        <Link to="/settings">
+          打开设置
+          <ArrowUpRight data-icon="inline-end" />
+        </Link>
+      </Button>
+    </div>
+  );
+}
+
+export function WorkbenchDrawer({
+  kind,
+  onClose,
+  reviewItems,
+  projects,
+  tasks,
+  approved,
+  activity,
+  running,
+  reviewCount,
+  loading,
+  onCreateProject,
+}: {
+  kind: DrawerKind | null;
+  onClose: () => void;
+  reviewItems: ReviewItem[];
+  projects: ProjectSummary[];
+  tasks: Task[];
+  approved: ShowListItem[];
+  activity: ActivityEvent[];
+  running: number;
+  reviewCount: number;
+  loading: boolean;
+  onCreateProject: () => void;
+}) {
+  if (!kind) return null;
+
+  const count = loading
+    ? undefined
+    : kind === "review"
+      ? reviewItems.length
+      : kind === "projects"
+        ? projects.length
+        : kind === "library"
+          ? approved.length
+          : kind === "activity"
+            ? activity.length
+            : undefined;
+
+  return (
+    <DialogPrimitive.Root open onOpenChange={(open) => !open && onClose()}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/20 backdrop-blur-[1px] data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 dark:bg-black/50" />
+        <DialogPrimitive.Content className="fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-(--color-border) bg-(--color-surface) shadow-2xl outline-none data-open:animate-in data-open:slide-in-from-right data-open:duration-200 data-closed:animate-out data-closed:slide-out-to-right data-closed:duration-150 sm:w-[440px]">
+          <header className="flex shrink-0 items-start gap-3 border-b border-(--color-border) px-4 py-4">
+            <div className="min-w-0 flex-1">
+              <DialogPrimitive.Title className="flex items-center gap-2 text-[16px] font-semibold">
+                {TITLES[kind]}
+                {count !== undefined && (
+                  <span className="rounded-full bg-(--color-panel) px-1.5 py-0.5 font-mono text-[10px] font-normal tabular-nums text-(--color-muted)">
+                    {count}
+                  </span>
+                )}
+              </DialogPrimitive.Title>
+              <DialogPrimitive.Description className="sr-only">
+                {TITLES[kind]}详情
+              </DialogPrimitive.Description>
+            </div>
+            <DialogPrimitive.Close asChild>
+              <button
+                type="button"
+                aria-label="关闭"
+                className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-(--color-muted) transition-colors hover:bg-(--color-panel) hover:text-(--color-text) focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none"
+              >
+                <X size={16} />
+              </button>
+            </DialogPrimitive.Close>
+          </header>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            {loading ? (
+              <DrawerSkeleton />
+            ) : (
+              <>
+                {kind === "review" && <ReviewList items={reviewItems} />}
+                {kind === "projects" && (
+                  <ProjectList projects={projects} tasks={tasks} />
+                )}
+                {kind === "library" && <LibraryList shows={approved} />}
+                {kind === "activity" && <ActivityList events={activity} />}
+                {kind === "system" && (
+                  <SystemPanel running={running} review={reviewCount} />
+                )}
+              </>
+            )}
+          </div>
+
+          {(kind === "projects" || kind === "library") && (
+            <footer className="flex shrink-0 items-center gap-2 border-t border-(--color-border) px-4 py-3">
+              {kind === "projects" ? (
+                <Button
+                  variant="accent"
+                  className="flex-1"
+                  onClick={() => {
+                    onClose();
+                    onCreateProject();
+                  }}
+                >
+                  <Plus />
+                  新建项目
+                </Button>
+              ) : (
+                <Button variant="outline" className="flex-1" asChild>
+                  <Link to="/library">打开爆款库</Link>
+                </Button>
+              )}
+            </footer>
+          )}
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
+  );
+}

@@ -500,7 +500,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className="text-sm font-medium tabular-nums" aria-live="polite">待复核 {pendingCount}</span>
-          {rejectedCount > 0 && <span className="text-sm font-medium text-red-700">已打回 {rejectedCount}</span>}
+          {rejectedCount > 0 && <span className="text-sm font-medium text-(--color-danger)">已打回 {rejectedCount}</span>}
           <Progress className="hidden w-16 sm:block" value={ordered.length ? 100 * (ordered.length - pendingCount) / ordered.length : 0} />
           {review.approved && (
             review.show_id != null ? (
@@ -622,13 +622,13 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-sm font-semibold">{question(active)}</h3>
                     {risky(active) && active.status === "pending" && (
-                      <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-1 text-xs text-amber-800">
+                      <span className="inline-flex items-center gap-1 rounded bg-(--color-warning-soft) px-2 py-1 text-xs text-(--color-warning)">
                         <CircleAlert className="size-3" />{active.needs_recheck ? "需要重看" : "重点核对"}
                       </span>
                     )}
                   </div>
                   {active.status === "rejected" && (
-                    <div className="space-y-1 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                    <div className="space-y-1 rounded-lg border border-(--color-danger-border) bg-(--color-danger-soft) p-3 text-sm text-(--color-danger)">
                       <p className="font-medium">已打回</p>
                       {active.reason && <p className="whitespace-pre-wrap break-words">{active.reason}</p>}
                     </div>
@@ -673,7 +673,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
                       {!editing && <Pencil />}{editing ? "返回内容" : "修改"}
                     </Button>
                     {active.status !== "rejected" && (
-                      <Button size="sm" variant="outline" disabled={busy} className="text-red-700 hover:text-red-800"
+                      <Button size="sm" variant="outline" disabled={busy} className="text-(--color-danger) hover:text-(--color-danger-hover)"
                         onClick={() => { setNotice(""); setRejectTarget(active); setRejectReason(opinions[active.id] ?? ""); }}>
                         <Undo2 />打回
                       </Button>
@@ -790,7 +790,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
                 <FramePicker taskId={review.task_id} items={videoItems} frames={editFrames}
                   selected={editFrame} disabled={busy} onSelect={setEditFrame} />
               </div>
-              {anchorError && <p className="text-sm text-red-700">{anchorError}</p>}
+              {anchorError && <p className="text-sm text-(--color-danger)">{anchorError}</p>}
             </div>
           )}
           <DialogFooter>
@@ -830,7 +830,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
               <Textarea rows={2} maxLength={200} value={addDesc} disabled={busy}
                 onChange={(event) => setAddDesc(event.target.value)} />
             </label>
-            {anchorError && <p className="text-sm text-red-700">{anchorError}</p>}
+            {anchorError && <p className="text-sm text-(--color-danger)">{anchorError}</p>}
           </div>
           <DialogFooter>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAddOpen(false)}>取消</Button>

@@ -31,7 +31,7 @@ export function ErrorNotice({
     <div
       role="alert"
       className={cn(
-        "flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700",
+        "flex items-start gap-2 rounded-lg border border-(--color-danger-border) bg-(--color-danger-soft) px-3 py-2 text-xs text-(--color-danger)",
         className,
       )}
     >
@@ -44,7 +44,7 @@ export function ErrorNotice({
           variant="ghost"
           size="xs"
           onClick={onRetry}
-          className="shrink-0 text-red-700 hover:bg-red-100 hover:text-red-800"
+          className="shrink-0 text-(--color-danger) hover:bg-(--color-danger-border)/50 hover:text-(--color-danger)"
         >
           <RotateCw />
           重试
@@ -69,12 +69,14 @@ export function EmptyState({
   return (
     <Card
       className={cn(
-        "items-center gap-3 border border-dashed border-(--color-border) bg-(--color-panel) px-6 py-12 text-center shadow-none ring-0",
+        "items-center gap-4 rounded-2xl border border-dashed border-(--color-border-strong) bg-(--color-surface)/55 px-6 py-14 text-center shadow-none ring-0",
         className,
       )}
     >
-      <Icon size={26} strokeWidth={1.5} aria-hidden="true" className="text-(--color-muted)" />
-      <p className="text-sm text-(--color-muted)">{title}</p>
+      <span className="flex size-12 items-center justify-center rounded-2xl bg-(--color-panel) text-(--color-muted)">
+        <Icon size={24} strokeWidth={1.5} aria-hidden="true" />
+      </span>
+      <p className="max-w-sm text-sm font-medium text-(--color-text)">{title}</p>
       {action}
     </Card>
   );

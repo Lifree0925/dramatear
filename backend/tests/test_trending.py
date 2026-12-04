@@ -92,6 +92,10 @@ def test_browser_preference_api_accepts_system_and_explicit_browser(
         ("net::ERR_NAME_NOT_RESOLVED", "网络不佳"),
         ("Firefox is already running", "完全退出浏览器"),
         ("未找到 Firefox", "未找到 Firefox"),
+        (
+            "Chromium distribution 'chrome' is not found at C:\\missing\\chrome.exe",
+            "安装位置",
+        ),
     ],
 )
 def test_browser_collection_errors_are_actionable(error: str, expected: str) -> None:
@@ -118,6 +122,25 @@ def test_linux_system_browser_resolution_uses_xdg_settings(
     )
 
     assert cookies_mod._resolve_browser("system") == "chrome"
+
+
+def test_windows_registered_chrome_executable_is_used(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    executable = tmp_path / "Apps" / "Chrome" / "chrome.exe"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"exe")
+    fake_winreg = SimpleNamespace(
+        HKEY_CURRENT_USER=1,
+        HKEY_LOCAL_MACHINE=2,
+        OpenKey=lambda *_args: "app-path",
+        QueryValueEx=lambda _key, _name: (str(executable), 1),
+        CloseKey=lambda _key: None,
+    )
+    monkeypatch.setattr(cookies_mod.sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
+
+    assert cookies_mod._browser_executable("chrome") == executable
 
 
 def test_manual_proxy_is_the_only_configured_proxy_source(
@@ -332,9 +355,9 @@ class _FakeBrowserContext:
         pass
 
 
-@pytest.mark.parametrize(("browser", "channel"), [("chrome", "chrome"), ("edge", "msedge")])
-def test_collection_uses_selected_chromium_channel_and_cookies(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, browser: str, channel: str
+@pytest.mark.parametrize("browser", ["chrome", "edge"])
+def test_collection_uses_discovered_browser_executable_and_cookies(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, browser: str
 ) -> None:
     user_data = tmp_path / browser / "User Data"
     profile = user_data / "Profile 2"
@@ -345,6 +368,8 @@ def test_collection_uses_selected_chromium_channel_and_cookies(
     monkeypatch.setattr(cookies_mod, "_browser_user_data", lambda _browser: user_data)
     monkeypatch.setattr(cookies_mod, "_profile_path", lambda _browser: profile)
     monkeypatch.setattr(cookies_mod, "collection_proxy", lambda: None)
+    executable = tmp_path / browser / "browser.exe"
+    monkeypatch.setattr(cookies_mod, "_browser_executable", lambda _browser: executable)
     monkeypatch.setattr(cookies_mod, "get_playwright_cookies", lambda: [{
         "name": "sessionid", "value": "synthetic", "domain": ".tiktok.com"
     }])
@@ -359,7 +384,7 @@ def test_collection_uses_selected_chromium_channel_and_cookies(
     assert instance.context_options["locale"] == "en-US"
     assert context.cookies[0]["value"] == "synthetic"
     assert launcher.calls == [{
-        "channel": channel,
+        "executable_path": str(executable),
         "headless": True,
         "args": ["--disable-blink-features=AutomationControlled"],
         "ignore_default_args": ["--enable-automation"],

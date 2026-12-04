@@ -50,25 +50,25 @@ const FILTERS = [
 
 const ACTIVE_META: { tone: TagTone; bar: string } = {
   tone: "info",
-  bar: "bg-sky-500",
+  bar: "bg-(--color-info)",
 };
 
 const AWAITING_META: { tone: TagTone; bar: string } = {
   tone: "warning",
-  bar: "bg-amber-500",
+  bar: "bg-(--color-warning)",
 };
 
 const TERMINAL_META: Record<
   Extract<TaskStage, "done" | "failed" | "canceled">,
   { tone: TagTone; bar: string }
 > = {
-  done: { tone: "success", bar: "bg-emerald-500" },
-  failed: { tone: "danger", bar: "bg-red-500" },
-  canceled: { tone: "neutral", bar: "bg-neutral-400" },
+  done: { tone: "success", bar: "bg-(--color-success)" },
+  failed: { tone: "danger", bar: "bg-(--color-danger)" },
+  canceled: { tone: "neutral", bar: "bg-(--color-border-strong)" },
 };
 
 const DANGER_OUTLINE =
-  "border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700";
+  "border-(--color-danger-border) text-(--color-danger) hover:bg-(--color-danger-soft) hover:text-(--color-danger)";
 
 function stageMeta(stage: TaskStage) {
   if (stage === "awaiting_review" || stage === "awaiting_report_review") return AWAITING_META;
@@ -188,10 +188,13 @@ function TaskRow({ task, archivedView, selected }: { task: Task; archivedView: b
   };
 
   return (
-    <Card id={`run-${task.id}`} className={selected ? "gap-3 border-sky-500 p-4" : "gap-3 p-4"}>
+    <Card
+      id={`run-${task.id}`}
+      className={selected ? "gap-3 border-(--color-accent) p-4" : "gap-3 p-4"}
+    >
       <div className="flex flex-wrap items-center gap-3">
         <div className="min-w-36 flex-1">
-          <Link className="block truncate text-sm font-medium hover:text-sky-700" to={taskUrl}>
+          <Link className="block truncate text-sm font-medium hover:text-(--color-accent-strong)" to={taskUrl}>
             {task.video_title} · #{task.id}
           </Link>
           <div className="mt-2 flex items-center gap-2">
@@ -331,7 +334,7 @@ function TaskRow({ task, archivedView, selected }: { task: Task; archivedView: b
               variant="destructive"
               onClick={confirmCancel}
               disabled={cancel.isPending}
-              className="bg-red-600 text-white hover:bg-red-700 focus-visible:ring-red-600/20"
+              className="bg-(--color-danger-fill) text-(--color-on-danger) hover:bg-(--color-danger-fill-hover) focus-visible:ring-danger/20"
             >
               {cancel.isPending ? <Spinner /> : <X />}
               确认取消
@@ -372,7 +375,7 @@ function TaskRow({ task, archivedView, selected }: { task: Task; archivedView: b
               variant="destructive"
               onClick={confirmDelete}
               disabled={remove.isPending}
-              className="bg-red-600 text-white hover:bg-red-700 focus-visible:ring-red-600/20"
+              className="bg-(--color-danger-fill) text-(--color-on-danger) hover:bg-(--color-danger-fill-hover) focus-visible:ring-danger/20"
             >
               {remove.isPending ? <Spinner /> : <Trash2 />}
               确认删除

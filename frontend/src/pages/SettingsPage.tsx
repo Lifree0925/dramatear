@@ -88,7 +88,7 @@ const TEXT_LAYER_KEYS = ["L2", "L3", "L4"] as const;
 const LAYER_PRESET_LIST_ID = "layer-model-presets";
 
 const SELECT_CLASS =
-  "h-8 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
+  "h-8 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25";
 
 const HELP_SECTIONS: { title: string; items: string[] }[] = [
   {
@@ -267,18 +267,20 @@ function SettingsRow({ icon: Icon, title, subtitle, onClick, meta }: SettingsRow
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center gap-4 px-5 py-4 text-left transition-colors hover:bg-(--color-panel) focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none"
+      className="group flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-(--color-panel)/70 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none sm:px-5"
     >
-      <Icon size={18} aria-hidden="true" className="shrink-0 text-(--color-muted)" />
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-panel) text-(--color-muted) transition-colors group-hover:text-(--color-text)">
+        <Icon size={17} aria-hidden="true" />
+      </span>
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-medium">{title}</span>
-        <span className="mt-0.5 block text-xs text-(--color-muted)">{subtitle}</span>
+        <span className="mt-0.5 block text-[11px] text-(--color-muted)">{subtitle}</span>
       </span>
       {meta}
       <ChevronRight
         size={16}
         aria-hidden="true"
-        className="shrink-0 text-(--color-muted)"
+        className="shrink-0 text-(--color-muted) transition-transform duration-200 group-hover:translate-x-0.5"
       />
     </button>
   );
@@ -421,7 +423,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
             variant="secondary"
             className={
               settings.default_model.has_api_key
-                ? "text-emerald-600"
+                ? "text-(--color-success)"
                 : "text-(--color-muted)"
             }
           >
@@ -514,7 +516,7 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
             variant="secondary"
             className={
               settings.asr.has_api_key
-                ? "text-emerald-600"
+                ? "text-(--color-success)"
                 : "text-(--color-muted)"
             }
           >
@@ -665,11 +667,12 @@ export default function SettingsPage() {
   return (
     <PageShell
       title="设置"
+      description="模型服务、数据位置与更新"
       actions={
         saved ? (
           <span
             role="status"
-            className="flex items-center gap-1 text-xs text-emerald-600"
+            className="flex items-center gap-1 text-xs text-(--color-success)"
           >
             <Check size={14} aria-hidden="true" />
             已保存
@@ -694,7 +697,7 @@ export default function SettingsPage() {
             meta={
               <span
                 className={`flex shrink-0 items-center gap-1.5 text-xs ${
-                  modelConfigured ? "text-emerald-600" : "text-(--color-muted)"
+                  modelConfigured ? "text-(--color-success)" : "text-(--color-muted)"
                 }`}
               >
                 {settings !== undefined && !settingsQuery.isError && (
@@ -713,15 +716,13 @@ export default function SettingsPage() {
 
           <Separator />
 
-          <div className="flex w-full items-center gap-4 px-5 py-4">
-            <RefreshCw
-              size={18}
-              aria-hidden="true"
-              className="shrink-0 text-(--color-muted)"
-            />
+          <div className="flex w-full items-center gap-3 px-4 py-3.5 sm:px-5">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-panel) text-(--color-muted)">
+              <RefreshCw size={17} aria-hidden="true" />
+            </span>
             <span className="min-w-0 flex-1">
               <span className="block text-sm font-medium">软件更新</span>
-              <span className="mt-0.5 block text-xs text-(--color-muted)">
+              <span className="mt-0.5 block text-[11px] text-(--color-muted)">
                 版本与更新检查
               </span>
             </span>

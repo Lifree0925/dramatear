@@ -64,9 +64,9 @@ const JOB_ITEM_META: Record<
   { label: string; icon: LucideIcon; className: string }
 > = {
   pending: { label: "等待中", icon: Clock3, className: "text-(--color-muted)" },
-  downloading: { label: "下载中", icon: Download, className: "text-sky-600" },
-  done: { label: "完成", icon: CheckCircle2, className: "text-emerald-600" },
-  failed: { label: "失败", icon: XCircle, className: "text-red-600" },
+  downloading: { label: "下载中", icon: Download, className: "text-(--color-info)" },
+  done: { label: "完成", icon: CheckCircle2, className: "text-(--color-success)" },
+  failed: { label: "失败", icon: XCircle, className: "text-(--color-danger)" },
 };
 
 export default function TrendingPage() {
@@ -121,60 +121,64 @@ export default function TrendingPage() {
           "TikTok 短剧美国榜 · 7 天缓存"
         )
       }
-      actions={
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="浏览器"
-            value={browser}
-            onChange={(event) => {
-              const choice = event.target.value as TrendingBrowser;
-              setBrowser.mutate(choice);
-            }}
-            className="h-8 rounded-md border border-input bg-background px-2 text-sm"
-            disabled={!settingsReady || setBrowser.isPending || collecting}
-          >
-            <option value="system">默认浏览器</option>
-            <option value="chrome">Chrome</option>
-            <option value="edge">Edge</option>
-            <option value="firefox">Firefox</option>
-          </select>
-          <div className="relative">
-            <Globe2 className="pointer-events-none absolute top-2 left-2 size-4 text-(--color-muted)" />
-            <input
-              key={savedProxy ?? "proxy-loading"}
-              ref={proxyInput}
-              aria-label="代理地址"
-              defaultValue={savedProxy ?? ""}
-              placeholder="代理 http://127.0.0.1:7897"
-              className="h-8 w-56 rounded-md border border-input bg-background pr-2 pl-8 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-              disabled={!settingsReady || collecting}
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellCheck={false}
-            />
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => void collect()}
-            disabled={!settingsReady || collecting || clearCache.isPending}
-          >
-            {collecting ? <Spinner /> : <RefreshCw />}
-            {refresh.isPending ? "正在采集…" : setProxy.isPending ? "保存代理…" : "开始采集"}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => clearCache.mutate()}
-            disabled={clearCache.isPending || refresh.isPending || dramasQuery.isFetching}
-          >
-            {clearCache.isPending ? <Spinner /> : <Database />}
-            {clearCache.isSuccess ? "缓存已清除" : "清除缓存"}
-          </Button>
-        </div>
-      }
     >
       <div className="space-y-4">
+        <div className="flex flex-col gap-2 rounded-xl border border-(--color-border) bg-(--color-surface) p-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="浏览器"
+              value={browser}
+              onChange={(event) => {
+                const choice = event.target.value as TrendingBrowser;
+                setBrowser.mutate(choice);
+              }}
+              className="h-8 rounded-lg border border-input bg-(--color-surface) px-2 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+              disabled={!settingsReady || setBrowser.isPending || collecting}
+            >
+              <option value="system">默认浏览器</option>
+              <option value="chrome">Chrome</option>
+              <option value="edge">Edge</option>
+              <option value="firefox">Firefox</option>
+            </select>
+            <div className="relative min-w-0 flex-1 sm:flex-none">
+              <Globe2 className="pointer-events-none absolute top-2 left-2 size-4 text-(--color-muted)" />
+              <input
+                key={savedProxy ?? "proxy-loading"}
+                ref={proxyInput}
+                aria-label="代理地址"
+                defaultValue={savedProxy ?? ""}
+                placeholder="代理 http://127.0.0.1:7897"
+                className="h-8 w-full rounded-lg border border-input bg-(--color-surface) pr-2 pl-8 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 sm:w-56"
+                disabled={!settingsReady || collecting}
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            </div>
+          </div>
+          <div className="flex items-center gap-2 sm:ml-auto">
+            <Button
+              type="button"
+              variant="outline"
+              className="flex-1 sm:flex-none"
+              onClick={() => void collect()}
+              disabled={!settingsReady || collecting || clearCache.isPending}
+            >
+              {collecting ? <Spinner /> : <RefreshCw />}
+              {refresh.isPending ? "正在采集…" : setProxy.isPending ? "保存代理…" : "开始采集"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => clearCache.mutate()}
+              disabled={clearCache.isPending || refresh.isPending || dramasQuery.isFetching}
+            >
+              {clearCache.isPending ? <Spinner /> : <Database />}
+              {clearCache.isSuccess ? "缓存已清除" : "清除缓存"}
+            </Button>
+          </div>
+        </div>
+
         {(browserQuery.isError || proxyQuery.isError) && (
           <ErrorNotice
             message={errorMessage(browserQuery.error ?? proxyQuery.error)}
@@ -206,7 +210,7 @@ export default function TrendingPage() {
         ) : items.length === 0 ? (
           <EmptyState icon={Flame} title="点击开始采集获取热播数据" />
         ) : (
-          <Card className="gap-0 py-0">
+          <Card className="gap-0 overflow-hidden py-0">
             {items.map((drama) => (
               <DramaRow
                 key={drama.drama_id}
@@ -250,12 +254,11 @@ function DramaRow({
   const initial = drama.title.trim().charAt(0) || "剧";
 
   return (
-    <div className="flex items-center gap-3 border-b border-(--color-border) px-4 py-3 transition-colors last:border-b-0 hover:bg-(--color-panel)">
+    <div className="flex items-center gap-2 border-b border-(--color-border) px-2.5 py-3 transition-colors last:border-b-0 hover:bg-(--color-panel) sm:gap-3 sm:px-4">
       <span
-        className={`flex h-6 w-7 shrink-0 items-center justify-center rounded-md text-xs font-semibold tabular-nums ${
-          drama.rank <= 3
-            ? "bg-sky-600 text-white"
-            : "bg-(--color-panel2) text-(--color-muted)"
+        aria-label={`第 ${drama.rank} 名`}
+        className={`w-4 shrink-0 text-right text-[13px] font-semibold tabular-nums sm:w-5 ${
+          drama.rank <= 3 ? "text-(--color-accent)" : "text-(--color-muted)"
         }`}
       >
         {drama.rank}
@@ -265,7 +268,7 @@ function DramaRow({
         type="button"
         aria-label={`查看《${drama.title}》封面大图`}
         onClick={() => onPreview(drama)}
-        className="group relative aspect-video w-36 shrink-0 overflow-hidden rounded-md bg-(--color-panel2) focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none sm:w-40"
+        className="group relative aspect-video w-16 shrink-0 overflow-hidden rounded-lg bg-(--color-panel2) focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none sm:w-32"
       >
         {coverError ? (
           <span className="flex h-full w-full items-center justify-center text-sm font-medium text-(--color-muted)">
@@ -292,10 +295,21 @@ function DramaRow({
       </button>
 
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium">{drama.title}</p>
-        <p className="truncate text-xs text-(--color-muted)">@{drama.author}</p>
+        <p className="truncate text-[15px] font-medium tracking-[-0.01em]">
+          {drama.title}
+        </p>
+        <p className="truncate text-[11px] text-(--color-muted)">
+          @{drama.author}
+        </p>
+        <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-(--color-muted) sm:hidden">
+          <span className="font-medium tabular-nums text-(--color-text)">
+            {drama.plays_label}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>{drama.episodes} 集</span>
+        </p>
         {themes.length > 0 && (
-          <div className="mt-1 flex flex-wrap items-center gap-1">
+          <div className="mt-1.5 hidden flex-wrap items-center gap-1 sm:flex">
             {themes.slice(0, 2).map((theme) => (
               <Tag key={theme} tone="neutral" className="max-w-44 truncate">
                 {theme}
@@ -308,21 +322,23 @@ function DramaRow({
         )}
       </div>
 
-      <div className="flex w-16 shrink-0 flex-col items-end text-right sm:w-20">
-        <span className="text-sm font-medium tabular-nums">
+      <div className="hidden w-20 shrink-0 flex-col items-end text-right sm:flex">
+        <span className="text-[15px] font-semibold tabular-nums">
           {drama.plays_label}
         </span>
-        <span className="text-xs text-(--color-muted)">{drama.episodes} 集</span>
+        <span className="text-[11px] text-(--color-muted)">{drama.episodes} 集</span>
       </div>
 
       <Button
         type="button"
         variant="outline"
         size="sm"
+        aria-label={`下载《${drama.title}》`}
         onClick={() => onDownload(drama)}
+        className="shrink-0 px-2 sm:px-2.5"
       >
         <Download />
-        下载
+        <span className="hidden sm:inline">下载</span>
       </Button>
     </div>
   );
@@ -565,10 +581,10 @@ function DownloadDialog({
                 className="h-1.5"
                 indicatorClassName={
                   failed
-                    ? "bg-red-500"
+                    ? "bg-(--color-danger)"
                     : completed
-                      ? "bg-emerald-500"
-                      : "bg-sky-500"
+                      ? "bg-(--color-success)"
+                      : "bg-(--color-info)"
                 }
               />
             </div>
@@ -610,7 +626,7 @@ function DownloadDialog({
                 </>
               ) : completed ? (
                 <>
-                  <span className="flex items-center gap-1.5 text-xs text-emerald-600 sm:mr-auto">
+                  <span className="flex items-center gap-1.5 text-xs text-(--color-success) sm:mr-auto">
                     <CheckCircle2 size={14} aria-hidden="true" />
                     已加入项目
                   </span>
@@ -691,7 +707,7 @@ function DownloadDialog({
                         checked={selected.has(episode.ep)}
                         disabled={busy || (!selected.has(episode.ep) && selectedEpisodes.length >= MAX_DOWNLOAD_EPISODES)}
                         onChange={() => toggleEpisode(episode.ep)}
-                        className="size-4 accent-sky-600"
+                        className="size-4 accent-(--color-accent)"
                       />
                       第{episode.ep}集
                     </label>
@@ -747,7 +763,7 @@ function JobItemRow({ item }: { item: DownloadJobItem }) {
       </span>
       {item.error && (
         <span
-          className="min-w-0 flex-1 truncate text-right text-xs text-red-600"
+          className="min-w-0 flex-1 truncate text-right text-xs text-(--color-danger)"
           title={item.error}
         >
           {item.error}

@@ -67,7 +67,7 @@ function LibraryList() {
             aria-label="搜索爆款库"
             autoComplete="off"
             spellCheck={false}
-            className="h-9 pr-9 pl-9"
+            className="h-9 bg-(--color-surface) pr-9 pl-9"
           />
           {input && (
             <Tooltip>
@@ -143,7 +143,7 @@ function LibraryShowRow({ show }: { show: ShowListItem }) {
             }}
             disabled={remove.isPending}
             aria-label="删除"
-            className="text-red-600 hover:bg-red-50 hover:text-red-700"
+            className="text-(--color-danger) hover:bg-(--color-danger-soft) hover:text-(--color-danger)"
           >
             {remove.isPending ? <Spinner /> : <Trash2 />}
           </Button>
@@ -180,7 +180,6 @@ function LibraryShowRow({ show }: { show: ShowListItem }) {
                 remove.mutate(show.id, { onSuccess: () => setDeleteOpen(false) })
               }
               disabled={remove.isPending}
-              className="bg-red-600 text-white hover:bg-red-700 focus-visible:ring-red-600/20"
             >
               {remove.isPending ? <Spinner /> : <Trash2 />}
               确认删除

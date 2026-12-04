@@ -110,8 +110,14 @@ export function EpisodePanels({
         </Tabs>
       )}
 
-      {/* 入口固定一排：轨道下限 8rem，窄屏横向滚动而不是压扁换行 */}
-      <div className={`grid ${project ? "grid-cols-[repeat(6,minmax(8rem,1fr))]" : "grid-cols-[repeat(4,minmax(8rem,1fr))]"} gap-2 overflow-x-auto pb-1`}>
+      {/* 入口按可用宽度换行，手机两列、桌面一排，避免横向滚动藏入口 */}
+      <div
+        className={`grid gap-2 ${
+          project
+            ? "grid-cols-2 sm:grid-cols-3 lg:grid-cols-6"
+            : "grid-cols-2 sm:grid-cols-4"
+        }`}
+      >
         {panels.map((item) => {
           const Icon = item.icon;
           const stat = panelStat(item.key, currentVideo, projectCards);
@@ -124,13 +130,17 @@ export function EpisodePanels({
                 setPanel(item.key);
                 setOpen(true);
               }}
-              className="flex min-w-32 cursor-pointer items-center gap-3 rounded-xl border border-(--color-border) bg-(--color-panel) p-3 text-left transition-colors hover:bg-(--color-panel2) focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+              className="group flex min-w-0 cursor-pointer items-center gap-2.5 rounded-xl border border-(--color-border) bg-(--color-surface) p-3 text-left transition-colors hover:border-(--color-border-strong) hover:bg-(--color-panel) focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
             >
-              <Icon className="size-5 shrink-0 text-(--color-muted)" />
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-panel) text-(--color-muted) transition-colors group-hover:text-(--color-text)">
+                <Icon className="size-4" />
+              </span>
               <span className="min-w-0">
-                <span className="block text-sm font-medium">{item.label}</span>
+                <span className="block truncate text-[13px] font-medium">
+                  {item.label}
+                </span>
                 {stat && (
-                  <span className="block text-xs text-(--color-muted)">
+                  <span className="block truncate text-[11px] text-(--color-muted)">
                     {stat}
                   </span>
                 )}

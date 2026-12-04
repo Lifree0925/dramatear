@@ -2,7 +2,7 @@
 
 import type { ReactNode } from "react";
 import { Link, Navigate } from "react-router-dom";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, ChevronRight } from "lucide-react";
 import { ApiError } from "../api/client";
 import { useShow, type ShowListItem } from "../api/reports";
 import { ReportMarkdown } from "./ReportMarkdown";
@@ -33,12 +33,14 @@ export function ShowListCard({
   return (
     <Link
       to={to}
-      className="block rounded-xl focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      className="block rounded-xl focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
     >
-      <Card className="min-h-20 justify-center gap-0 p-4 transition-colors hover:bg-(--color-panel) hover:ring-foreground/20">
-        <div className="flex items-start gap-3">
+      <Card className="group min-h-0 justify-center gap-0 p-0 transition-colors hover:bg-(--color-panel)/60 hover:ring-(--color-border-strong)">
+        <div className="flex items-center gap-3 p-4 sm:gap-4">
           <div className="min-w-0 flex-1">
-            <h3 className="truncate text-sm font-medium">{show.title}</h3>
+            <h3 className="truncate text-[15px] font-medium tracking-[-0.01em]">
+              {show.title}
+            </h3>
             {hasTags && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {show.partial && <Tag tone="warning">单集样本</Tag>}
@@ -55,10 +57,12 @@ export function ShowListCard({
               </div>
             )}
           </div>
-          <div className="flex shrink-0 items-start gap-1">
-            <div className="text-right text-xs text-(--color-muted)">
+          <div className="flex shrink-0 items-center gap-2">
+            <div className="hidden text-right text-[11px] text-(--color-muted) sm:block">
               {show.account && <div className="max-w-32 truncate">{show.account}</div>}
-              <div className="whitespace-nowrap">{formatDateTime(show.created_at)}</div>
+              <div className="whitespace-nowrap tabular-nums">
+                {formatDateTime(show.created_at)}
+              </div>
             </div>
             {actions && (
               // 操作区在整卡 Link 内，拦截点击避免触发详情跳转
@@ -71,6 +75,13 @@ export function ShowListCard({
               >
                 {actions}
               </div>
+            )}
+            {!actions && (
+              <ChevronRight
+                size={16}
+                aria-hidden="true"
+                className="text-(--color-muted) transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-(--color-text)"
+              />
             )}
           </div>
         </div>
@@ -118,36 +129,38 @@ export function ShowDetailView({ showId, backTo, preferTaskBack = false }: { sho
           onRetry={() => void showQuery.refetch()}
         />
       ) : (
-        <>
-          <div className="mb-5 min-w-0">
-            <h2 className="text-xl font-semibold tracking-tight break-words">
+        <div className="mx-auto max-w-3xl rounded-xl border border-(--color-border) bg-(--color-surface) px-5 py-6 sm:px-9 sm:py-8">
+          <div className="mb-8 border-b border-(--color-border) pb-5">
+            <h2 className="text-[24px] leading-tight font-semibold tracking-[-0.02em] break-words">
               {showQuery.data.title}
             </h2>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-(--color-muted)">
+            <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px] text-(--color-muted)">
+              <Tag tone="accent">分析报告</Tag>
+              <span className="font-mono tabular-nums">
+                {formatDateTime(showQuery.data.created_at)}
+              </span>
               {showQuery.data.account && (
-                <span className="max-w-56 truncate">{showQuery.data.account}</span>
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="max-w-56 truncate">{showQuery.data.account}</span>
+                </>
               )}
-              {showQuery.data.account && <span aria-hidden="true">·</span>}
-              <span>{formatDateTime(showQuery.data.created_at)}</span>
               {showQuery.data.partial && <Tag tone="warning">单集样本</Tag>}
             </div>
           </div>
 
-
-          <Card className="gap-0 p-6">
-            <article className="report-prose">
-              {showQuery.data.report.trim() ? (
-                // 切换报告时重新挂载，避免复用上一份报告的折叠状态
-                <ReportMarkdown
-                  key={showQuery.data.id}
-                  markdown={showQuery.data.report}
-                />
-              ) : (
-                <p className="text-sm text-(--color-muted)">报告内容为空</p>
-              )}
-            </article>
-          </Card>
-        </>
+          <article className="report-prose report-prose-detail pb-6">
+            {showQuery.data.report.trim() ? (
+              // 切换报告时重新挂载，避免复用上一份报告的折叠状态
+              <ReportMarkdown
+                key={showQuery.data.id}
+                markdown={showQuery.data.report}
+              />
+            ) : (
+              <p className="text-sm text-(--color-muted)">报告内容为空</p>
+            )}
+          </article>
+        </div>
       )}
     </PageShell>
   );

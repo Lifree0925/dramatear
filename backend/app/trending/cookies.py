@@ -104,6 +104,100 @@ def _firefox_profile() -> Path:
     return profile
 
 
+def _registered_browser_executable(browser: str) -> Path | None:
+    if sys.platform != "win32":
+        return None
+    executable_name = {
+        "chrome": "chrome.exe",
+        "edge": "msedge.exe",
+        "firefox": "firefox.exe",
+    }[browser]
+    try:
+        import winreg
+
+        subkeys = (
+            rf"Software\Microsoft\Windows\CurrentVersion\App Paths\{executable_name}",
+            rf"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{executable_name}",
+        )
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for subkey in subkeys:
+                try:
+                    key = winreg.OpenKey(hive, subkey)
+                except OSError:
+                    continue
+                try:
+                    value, _ = winreg.QueryValueEx(key, "")
+                except OSError:
+                    continue
+                finally:
+                    winreg.CloseKey(key)
+                candidate = Path(str(value).strip().strip('"'))
+                if candidate.is_file():
+                    return candidate
+    except (ImportError, KeyError, OSError, TypeError):
+        pass
+    return None
+
+
+def _browser_executable(browser: str) -> Path | None:
+    registered = _registered_browser_executable(browser)
+    if registered is not None:
+        return registered
+
+    candidates: list[Path] = []
+    if sys.platform == "win32":
+        local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        program_files = Path(os.environ.get("PROGRAMFILES", r"C:\Program Files"))
+        program_files_x86 = Path(
+            os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
+        )
+        if browser == "chrome":
+            candidates.extend((
+                local / "Google" / "Chrome" / "Application" / "chrome.exe",
+                program_files / "Google" / "Chrome" / "Application" / "chrome.exe",
+                program_files_x86 / "Google" / "Chrome" / "Application" / "chrome.exe",
+            ))
+        elif browser == "edge":
+            candidates.extend((
+                program_files_x86 / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+                program_files / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+                local / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            ))
+        else:
+            candidates.extend((
+                program_files / "Mozilla Firefox" / "firefox.exe",
+                program_files_x86 / "Mozilla Firefox" / "firefox.exe",
+            ))
+        command = shutil.which(
+            "chrome" if browser == "chrome"
+            else "msedge" if browser == "edge"
+            else "firefox"
+        )
+    elif sys.platform == "darwin":
+        paths = {
+            "chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "edge": "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "firefox": "/Applications/Firefox.app/Contents/MacOS/firefox",
+        }
+        candidates.append(Path(paths[browser]))
+        command = None
+    else:
+        commands = {
+            "chrome": ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"),
+            "edge": ("microsoft-edge", "microsoft-edge-stable"),
+            "firefox": ("firefox",),
+        }[browser]
+        for item in commands:
+            resolved = shutil.which(item)
+            if resolved:
+                return Path(resolved)
+        command = None
+
+    if command:
+        return Path(command)
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+
 def _resolve_browser(browser: str) -> str:
     if browser != "system":
         return browser
@@ -290,6 +384,7 @@ def get_playwright_cookies() -> list[dict[str, Any]]:
 
 def launch_collection_browser(playwright: Any) -> tuple[Any, Any]:
     browser, _, _ = get_browser_profile()
+    executable = _browser_executable(browser)
     cookies = get_playwright_cookies()
     proxy = collection_proxy()
     if sys.platform == "win32":
@@ -299,25 +394,23 @@ def launch_collection_browser(playwright: Any) -> tuple[Any, Any]:
     else:
         user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
     if browser == "firefox":
-        executable = shutil.which("firefox")
-        if sys.platform == "win32":
-            for name in ("PROGRAMFILES", "PROGRAMFILES(X86)"):
-                candidate = Path(os.environ.get(name, "")) / "Mozilla Firefox" / "firefox.exe"
-                if candidate.is_file():
-                    executable = str(candidate)
-                    break
-        options = {"executable_path": executable, "headless": True}
+        options = {"headless": True}
+        if executable:
+            options["executable_path"] = str(executable)
         if proxy:
             options["proxy"] = {"server": proxy}
         instance = playwright.firefox.launch(**options)
     else:
         options = {
-            "channel": "chrome" if browser == "chrome" else "msedge",
             "headless": True,
             "args": ["--disable-blink-features=AutomationControlled"],
             "ignore_default_args": ["--enable-automation"],
             "proxy": {"server": proxy} if proxy else {"server": "direct://"},
         }
+        if executable:
+            options["executable_path"] = str(executable)
+        else:
+            options["channel"] = "chrome" if browser == "chrome" else "msedge"
         instance = playwright.chromium.launch(**options)
     try:
         version = str(instance.version)
@@ -400,6 +493,12 @@ def classify_browser_error(exc: Exception) -> str:
         "profile locked",
     )):
         return "请先完全退出浏览器，再重新开始采集"
+    if any(marker in message for marker in (
+        "chromium distribution",
+        "browser executable",
+        "executable doesn't exist",
+    )):
+        return "未找到 Chrome、Edge 或 Firefox 的安装位置，请重新选择浏览器"
     if isinstance(exc, TrendingAuthError):
         return str(exc)
     if any(marker in message for marker in ("未找到", "暂不支持", "请先完全退出")):

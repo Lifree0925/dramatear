@@ -44,7 +44,7 @@ export function L1CardsCard({
           onRetry={() => void cardsQuery.refetch()}
         />
       ) : payload?.skipped ? (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+        <p className="rounded-lg border border-(--color-warning-border) bg-(--color-warning-soft) px-3 py-2 text-xs text-(--color-warning)">
           {payload.skip_reason || "L1 已跳过"}
         </p>
       ) : cards.length === 0 ? (
@@ -64,7 +64,7 @@ export function L1CardsCard({
       )}
 
       {warnings.length > 0 && (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+        <p className="rounded-lg border border-(--color-warning-border) bg-(--color-warning-soft) px-3 py-2 text-xs text-(--color-warning)">
           {warnings.join("；")}
         </p>
       )}
@@ -96,7 +96,7 @@ function L1CardRow({
     <div
       className={cn(
         "flex gap-3 rounded-lg border border-(--color-border) p-3",
-        card.review && "border-red-300 ring-2 ring-red-100",
+        card.review && "border-danger/50 ring-2 ring-danger/15",
       )}
     >
       <div className="flex w-14 shrink-0 flex-col gap-1.5">

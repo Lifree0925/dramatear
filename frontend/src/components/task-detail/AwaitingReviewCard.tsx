@@ -18,11 +18,11 @@ export function AwaitingReviewCard({ detail }: { detail: TaskDetail }) {
   const actionError = continueTask.error ?? cancelTask.error;
 
   return (
-    <Card className="gap-3 border border-amber-300 bg-amber-50/60 p-4 ring-amber-200">
+    <Card className="gap-3 border border-(--color-warning-border) bg-(--color-warning-soft)/60 p-4 ring-(--color-warning-border)">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-sm font-semibold text-amber-900">锚点确认</h2>
+        <h2 className="text-sm font-semibold text-(--color-warning)">锚点确认</h2>
         {detail.progress_detail?.message && (
-          <span className="text-xs text-amber-800">
+          <span className="text-xs text-(--color-warning)">
             {detail.progress_detail.message}
           </span>
         )}
@@ -33,7 +33,7 @@ export function AwaitingReviewCard({ detail }: { detail: TaskDetail }) {
             size="sm"
             onClick={() => cancelTask.mutate(detail.id)}
             disabled={pending}
-            className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+            className="border-(--color-danger-border) text-(--color-danger) hover:bg-(--color-danger-soft) hover:text-(--color-danger)"
           >
             {cancelTask.isPending ? <Spinner /> : <X />}
             取消任务
@@ -59,12 +59,12 @@ export function AwaitingReviewCard({ detail }: { detail: TaskDetail }) {
             return (
               <div
                 key={`${anchor.char_key}-${index}`}
-                className="flex items-start gap-3 rounded-lg border border-amber-200 bg-white/80 p-2.5"
+                className="flex items-start gap-3 rounded-lg border border-(--color-warning-border) bg-(--color-surface) p-2.5"
               >
                 <div className="min-w-0 flex-1">
                   <Badge
                     variant="outline"
-                    className="border-amber-200 bg-amber-50 text-amber-800"
+                    className="border-(--color-warning-border) bg-(--color-warning-soft) text-(--color-warning)"
                   >
                     {anchor.char_key}
                   </Badge>

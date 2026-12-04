@@ -1,27 +1,23 @@
-/** 应用外壳：可收起的侧边栏 + 页面路由（ChatGPT 风格浅色）。 */
+/** 应用外壳：黑色工具轨 + 单栏工作区，窄屏使用抽屉导航。 */
 
 import { lazy, Suspense, useEffect, useState } from "react";
-import { NavLink, Route, Routes, useLocation } from "react-router-dom";
-import {
-  Clapperboard,
-  Flame,
-  LayoutDashboard,
-  Library,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Settings,
-} from "lucide-react";
+import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { Dialog as DialogPrimitive } from "radix-ui";
+import { Menu, X } from "lucide-react";
 import TasksPage from "./pages/TasksPage";
 import SettingsPage from "./pages/SettingsPage";
 import WorkbenchPage from "./pages/WorkbenchPage";
-import { APP_VERSION } from "./lib/version";
 import { Button } from "@/components/ui/button";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { Spinner } from "./components/States";
+import { AppRail } from "./components/AppRail";
+import { BrandMark } from "./components/BrandMark";
+import { ThemeToggle } from "./components/ThemeToggle";
+import {
+  isNavActive,
+  primaryNav,
+  settingsNav,
+} from "./components/AppNav";
+import { applyTheme, readTheme, type Theme } from "./lib/theme";
 
 // 报告详情依赖 markdown 渲染，按需加载避免拖大首屏包体
 const ReportsPage = lazy(() => import("./pages/ReportsPage"));
@@ -32,158 +28,179 @@ const ProjectPage = lazy(() => import("./pages/ProjectPage"));
 const ReviewPage = lazy(() => import("./pages/ReviewPage"));
 const TaskDetailPage = lazy(() => import("./pages/TaskDetailPage"));
 
-const nav = [
-  { to: "/", label: "工作台", icon: LayoutDashboard, end: true },
-  { to: "/trending", label: "热播榜", icon: Flame },
-  { to: "/library", label: "爆款库", icon: Library },
-  { to: "/settings", label: "设置", icon: Settings },
-];
-
-const COLLAPSE_KEY = "dt-sidebar-collapsed";
-
-function readCollapsed(): boolean {
-  try {
-    return localStorage.getItem(COLLAPSE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function SidebarLogo() {
-  // 资源缺失或加载失败时回退内置图标，避免侧边栏出现破图
-  const [failed, setFailed] = useState(false);
-  if (failed) {
-    return <Clapperboard size={20} className="text-(--color-text)" />;
-  }
-  return (
-    <img
-      src="/logo.svg"
-      alt=""
-      className="size-5 rounded-md object-contain"
-      onError={() => setFailed(true)}
-    />
-  );
+function mobileNavClass(active: boolean) {
+  const base =
+    "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none";
+  return active
+    ? `${base} bg-(--color-accent-soft) font-medium text-(--color-accent-strong)`
+    : `${base} text-(--color-muted) hover:bg-(--color-panel) hover:text-(--color-text)`;
 }
 
 export default function App() {
-  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [theme, setTheme] = useState<Theme>(readTheme);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
-  const inWorkbench = /^\/(tasks|reports|projects|videos)(\/|$)/.test(location.pathname);
   const inReview = /^\/tasks\/\d+\/review\/?$/.test(location.pathname);
+  const toggleTheme = () =>
+    setTheme((current) => (current === "dark" ? "light" : "dark"));
 
   useEffect(() => {
-    try {
-      localStorage.setItem(COLLAPSE_KEY, collapsed ? "1" : "0");
-    } catch {
-      /* 存储不可用不影响主界面渲染 */
-    }
-  }, [collapsed]);
+    applyTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    // 浏览器前进/后退不经过导航点击，仍需在路由变化时收起抽屉
+    // oxlint-disable-next-line react/set-state-in-effect
+    setMobileOpen(false);
+  }, [location.pathname]);
 
   return (
-    <div className="flex h-full">
-      <aside
-        className={`flex ${collapsed ? "w-14" : "w-60"} ${inReview ? "max-sm:hidden" : ""} shrink-0 flex-col border-r border-(--color-border) bg-(--color-panel) transition-[width] duration-200`}
-      >
-        <div
-          className={
-            collapsed
-              ? "flex flex-col items-center gap-2 py-4"
-              : "flex items-center justify-between px-5 py-4"
-          }
-        >
-          {!collapsed && (
-            <div className="flex items-center gap-2">
-              <SidebarLogo />
-              <span className="text-[15px] font-semibold tracking-tight">DramaTear</span>
-            </div>
-          )}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => setCollapsed((value) => !value)}
-                aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"}
-                className="text-(--color-muted) hover:text-(--color-text)"
-              >
-                {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="right">
-              {collapsed ? "展开侧边栏" : "收起侧边栏"}
-            </TooltipContent>
-          </Tooltip>
-        </div>
+    <div className="flex h-full bg-(--color-bg)">
+      <AppRail theme={theme} onToggleTheme={toggleTheme} />
 
-        <nav className="flex-1 p-2">
-          {nav.map(({ to, label, icon: Icon, end }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={end}
-              title={collapsed ? label : undefined}
-              className={({ isActive }) => {
-                const active =
-                  isActive || (to === "/" && inWorkbench);
-                return `relative mb-1 flex items-center ${collapsed ? "justify-center" : "gap-2"} rounded-lg px-3 py-2 text-sm ${
-                  active
-                    ? "bg-(--color-panel2) font-medium text-(--color-text)"
-                    : "text-(--color-muted) hover:bg-(--color-panel2) hover:text-(--color-text)"
-                }`;
-              }}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {!inReview && (
+          <header className="flex h-12 shrink-0 items-center gap-2 border-b border-(--color-border) bg-(--color-surface) px-3 lg:hidden">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => setMobileOpen(true)}
+              aria-label="打开导航"
             >
-              <Icon size={18} />
-              {!collapsed && label}
-            </NavLink>
-          ))}
-        </nav>
-
-        <div
-          className={`mt-auto shrink-0 py-4 text-[11px] text-(--color-muted) ${
-            collapsed ? "text-center" : "px-5"
-          }`}
-        >
-          v{APP_VERSION}
-        </div>
-      </aside>
-
-      <main className="min-w-0 flex-1 overflow-hidden">
-        <Suspense
-          fallback={
-            <div className="flex h-full items-center justify-center gap-2 text-sm text-(--color-muted)">
-              <Spinner />
-              加载中
+              <Menu />
+            </Button>
+            <Link
+              to="/"
+              className="flex items-center gap-2 rounded-md focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              <BrandMark size={20} />
+              <span className="text-[15px] font-semibold tracking-tight">DramaTear</span>
+            </Link>
+            <div className="ml-auto">
+              <ThemeToggle
+                theme={theme}
+                onToggle={toggleTheme}
+                side="bottom"
+              />
             </div>
-          }
-        >
-          <Routes>
-            <Route path="/" element={<WorkbenchPage />} />
-            <Route path="/videos/:id" element={<VideoPage />} />
-            <Route path="/projects/:id" element={<ProjectPage />} />
-            <Route path="/tasks" element={<TasksPage />} />
-            <Route path="/tasks/:id/review" element={<ReviewPage />} />
-            <Route path="/tasks/:id" element={<TaskDetailPage />} />
-            <Route path="/trending" element={<TrendingPage />} />
-            <Route path="/reports" element={<ReportsPage />} />
-            <Route path="/reports/:showId" element={<ReportsPage />} />
-            <Route path="/library" element={<LibraryPage />} />
-            <Route path="/library/:showId" element={<LibraryPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route
-              path="*"
-              element={
-                <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-(--color-muted)">
-                  <p>页面不存在</p>
-                  <Button variant="outline" asChild>
-                    <NavLink to="/">返回工作台</NavLink>
-                  </Button>
-                </div>
-              }
-            />
-          </Routes>
-        </Suspense>
-      </main>
+          </header>
+        )}
+
+        <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
+          <Suspense
+            fallback={
+              <div className="flex h-full items-center justify-center gap-2 text-sm text-(--color-muted)">
+                <Spinner />
+                加载中
+              </div>
+            }
+          >
+            <Routes>
+              <Route path="/" element={<WorkbenchPage />} />
+              <Route path="/videos/:id" element={<VideoPage />} />
+              <Route path="/projects/:id" element={<ProjectPage />} />
+              <Route path="/tasks" element={<TasksPage />} />
+              <Route path="/tasks/:id/review" element={<ReviewPage />} />
+              <Route path="/tasks/:id" element={<TaskDetailPage />} />
+              <Route path="/trending" element={<TrendingPage />} />
+              <Route path="/reports" element={<ReportsPage />} />
+              <Route path="/reports/:showId" element={<ReportsPage />} />
+              <Route path="/library" element={<LibraryPage />} />
+              <Route path="/library/:showId" element={<LibraryPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+              <Route
+                path="*"
+                element={
+                  <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-(--color-muted)">
+                    <p>页面不存在</p>
+                    <Button variant="outline" asChild>
+                      <NavLink to="/">返回工作台</NavLink>
+                    </Button>
+                  </div>
+                }
+              />
+            </Routes>
+          </Suspense>
+        </main>
+      </div>
+
+      <DialogPrimitive.Root open={mobileOpen} onOpenChange={setMobileOpen}>
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/30 backdrop-blur-[1px] data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 dark:bg-black/60" />
+          <DialogPrimitive.Content className="fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-(--color-border) bg-(--color-surface) shadow-2xl outline-none data-open:animate-in data-open:slide-in-from-left data-open:duration-200 data-closed:animate-out data-closed:slide-out-to-left data-closed:duration-150">
+            <DialogPrimitive.Title className="sr-only">导航</DialogPrimitive.Title>
+            <DialogPrimitive.Description className="sr-only">
+              DramaTear 主导航
+            </DialogPrimitive.Description>
+            <div className="flex shrink-0 items-center justify-between border-b border-(--color-border) px-4 py-3">
+              <Link to="/" className="flex items-center gap-2">
+                <BrandMark size={20} />
+                <span className="text-[15px] font-semibold tracking-tight">DramaTear</span>
+              </Link>
+              <DialogPrimitive.Close asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="关闭导航"
+                >
+                  <X />
+                </Button>
+              </DialogPrimitive.Close>
+            </div>
+
+            <nav className="flex-1 overflow-y-auto p-3">
+              <div className="space-y-1">
+                {primaryNav.map((item) => {
+                  const Icon = item.icon;
+                  const active = isNavActive(location.pathname, item.to);
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      aria-current={active ? "page" : undefined}
+                      className={mobileNavClass(active)}
+                    >
+                      <Icon size={17} aria-hidden="true" />
+                      {item.label}
+                    </Link>
+                  );
+                })}
+              </div>
+              <div className="mt-4 border-t border-(--color-border) pt-3">
+                <Link
+                  to={settingsNav.to}
+                  aria-current={
+                    isNavActive(location.pathname, settingsNav.to) ? "page" : undefined
+                  }
+                  className={mobileNavClass(
+                    isNavActive(location.pathname, settingsNav.to),
+                  )}
+                >
+                  {(() => {
+                    const Icon = settingsNav.icon;
+                    return <Icon size={17} aria-hidden="true" />;
+                  })()}
+                  设置
+                </Link>
+              </div>
+            </nav>
+
+            <div className="flex shrink-0 items-center justify-between border-t border-(--color-border) px-4 py-3">
+              <span className="flex items-center gap-2 text-[11px] text-(--color-muted)">
+                <span className="size-1.5 rounded-full bg-(--color-success)" aria-hidden="true" />
+                本地工作区
+              </span>
+              <ThemeToggle
+                theme={theme}
+                onToggle={toggleTheme}
+                side="top"
+              />
+            </div>
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
     </div>
   );
 }

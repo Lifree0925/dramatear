@@ -4,55 +4,100 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#f5f4f7" />
     <title>DramaTear</title>
+    <!-- 独立脚本而非内联：Tauri 的 CSP script-src 'self' 不允许内联脚本 -->
+    <script src="/theme-init.js"></script>
     <style>
-      html, body { height: 100%; margin: 0; background: #fff; }
+      :root {
+        --boot-bg: #f5f4f7;
+        --boot-surface: #ffffff;
+        --boot-panel: #f0eef5;
+        --boot-border: #e3dfea;
+        --boot-muted: #635e6c;
+        --boot-rail: #efeaf6;
+        --boot-rail-border: #dfd8ea;
+        --boot-nav: #e0d9eb;
+      }
+      html.dark {
+        --boot-bg: #0f0e12;
+        --boot-surface: #17161b;
+        --boot-panel: #1e1c24;
+        --boot-border: #2d2935;
+        --boot-muted: #a9a3b5;
+        --boot-rail: #09080c;
+        --boot-rail-border: rgba(255, 255, 255, 0.1);
+        --boot-nav: #2a2733;
+      }
+      html, body { height: 100%; margin: 0; background: var(--boot-bg); }
       body {
-        color: #0d0d0d;
-        font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+        color: var(--boot-muted);
+        font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
         -webkit-font-smoothing: antialiased;
       }
       #boot-skeleton { display: flex; height: 100%; min-height: 100vh; }
-      .boot-sidebar {
-        width: 240px;
-        flex: 0 0 240px;
-        border-right: 1px solid #e5e5e5;
-        background: #f9f9f9;
-        padding: 16px;
+      .boot-rail {
+        width: 56px;
+        flex: 0 0 56px;
+        background: var(--boot-rail);
+        border-right: 1px solid var(--boot-rail-border);
+        padding: 14px 8px;
         box-sizing: border-box;
       }
-      .boot-main { flex: 1; min-width: 0; }
-      .boot-content { max-width: 1024px; margin: 0 auto; padding: 32px; }
-      .boot-bar {
+      .boot-mark {
+        width: 36px;
+        height: 36px;
+        margin: 0 auto 24px;
+        border-radius: 10px;
+        background: #ffffff;
+        box-shadow: 0 0 0 1px var(--boot-rail-border);
+      }
+      .boot-nav {
+        width: 24px;
+        height: 24px;
+        margin: 0 auto 18px;
         border-radius: 7px;
-        background: #ececec;
+        background: var(--boot-nav);
+      }
+      .boot-main { flex: 1; min-width: 0; }
+      .boot-content { max-width: 1400px; margin: 0 auto; padding: 24px 28px; }
+      .boot-bar {
+        border-radius: 6px;
+        background: var(--boot-panel);
         animation: boot-pulse 1.2s ease-in-out infinite;
       }
-      .boot-loading { margin-top: 32px; text-align: center; color: #6b6b6b; font-size: 14px; }
+      .boot-stage {
+        height: min(62vh, 560px);
+        margin-top: 22px;
+        border-radius: 16px;
+        border: 1px solid var(--boot-border);
+        background: var(--boot-surface);
+      }
+      .boot-loading { margin-top: 18px; text-align: center; font-size: 12px; }
       @keyframes boot-pulse {
         0%, 100% { opacity: 0.45; }
         50% { opacity: 1; }
+      }
+      @media (max-width: 1023px) {
+        .boot-rail { display: none; }
       }
     </style>
   </head>
   <body>
     <div id="root">
       <div id="boot-skeleton" role="status" aria-live="polite" aria-label="加载中">
-        <aside class="boot-sidebar">
-          <div style="display:flex;align-items:center;gap:8px;margin-bottom:20px">
-            <div class="boot-bar" style="width:20px;height:20px;border-radius:6px"></div>
-            <div class="boot-bar" style="width:104px;height:14px"></div>
-          </div>
-          <div class="boot-bar" style="width:100%;height:36px;margin-bottom:8px"></div>
-          <div class="boot-bar" style="width:100%;height:36px;margin-bottom:8px"></div>
-          <div class="boot-bar" style="width:100%;height:36px;margin-bottom:8px"></div>
-          <div class="boot-bar" style="width:100%;height:36px;margin-bottom:8px"></div>
-          <div class="boot-bar" style="width:100%;height:36px"></div>
+        <aside class="boot-rail">
+          <div class="boot-mark"></div>
+          <div class="boot-nav"></div>
+          <div class="boot-nav"></div>
+          <div class="boot-nav"></div>
         </aside>
         <main class="boot-main">
           <section class="boot-content">
-            <div class="boot-bar" style="width:140px;height:24px;margin-bottom:28px"></div>
-            <div class="boot-bar" style="width:100%;height:180px;border-radius:16px"></div>
+            <div class="boot-bar" style="width:150px;height:24px"></div>
+            <div class="boot-bar" style="width:290px;height:12px;margin-top:10px"></div>
+            <div class="boot-stage"></div>
             <p class="boot-loading">加载中···</p>
           </section>
         </main>

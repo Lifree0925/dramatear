@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { ScrollArea } from "@/components/ui/scroll-area";
 
 interface PageShellProps {
   title: string;
@@ -23,24 +22,29 @@ export function PageShell({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="shrink-0 border-b border-(--color-border)">
-        <div className="mx-auto flex h-16 w-full max-w-5xl items-center gap-3 px-8">
+        <div className="mx-auto flex min-h-14 w-full max-w-6xl flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 sm:px-6 lg:min-h-16 lg:px-8 lg:py-3">
           {leading}
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-base font-semibold tracking-tight">{title}</h1>
+            <h1 className="truncate text-[18px] font-semibold tracking-[-0.015em]">{title}</h1>
             {description !== undefined && description !== null && (
-              <p className="truncate text-xs text-(--color-muted)">{description}</p>
+              <p className="truncate text-[11px] text-(--color-muted)">{description}</p>
             )}
           </div>
           {actions !== undefined && actions !== null && (
-            <div className="flex shrink-0 items-center gap-2">{actions}</div>
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{actions}</div>
           )}
         </div>
       </header>
-      <ScrollArea type="always" className="min-h-0 flex-1">
-        <div className={cn("mx-auto w-full max-w-5xl px-8 py-8", contentClassName)}>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div
+          className={cn(
+            "animate-page-in mx-auto w-full max-w-6xl px-4 py-6 pb-12 sm:px-6 lg:px-8 lg:py-8",
+            contentClassName,
+          )}
+        >
           {children}
         </div>
-      </ScrollArea>
+      </div>
     </div>
   );
 }

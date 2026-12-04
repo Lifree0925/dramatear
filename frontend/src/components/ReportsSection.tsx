@@ -152,7 +152,6 @@ function PendingShowRow({ show }: { show: ShowListItem }) {
             size="sm"
             onClick={() => approve.mutate(show.id)}
             disabled={busy}
-            className="bg-emerald-600 text-white hover:bg-emerald-700 focus-visible:ring-emerald-600/20"
           >
             {approve.isPending ? <Spinner /> : <Check />}
             入库
@@ -163,7 +162,7 @@ function PendingShowRow({ show }: { show: ShowListItem }) {
             size="sm"
             onClick={openRejectDialog}
             disabled={busy}
-            className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+            className="border-(--color-danger-border) text-(--color-danger) hover:bg-(--color-danger-soft) hover:text-(--color-danger)"
           >
             <Trash2 />
             删除
@@ -201,7 +200,7 @@ function PendingShowRow({ show }: { show: ShowListItem }) {
               variant="destructive"
               onClick={confirmReject}
               disabled={reject.isPending}
-              className="bg-red-600 text-white hover:bg-red-700 focus-visible:ring-red-600/20"
+              className="bg-(--color-danger-fill) text-(--color-on-danger) hover:bg-(--color-danger-fill-hover) focus-visible:ring-danger/20"
             >
               {reject.isPending ? <Spinner /> : <Trash2 />}
               确认删除

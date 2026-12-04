@@ -179,7 +179,7 @@ export default function ProjectPage() {
             disabled={!project}
             aria-label="删除项目"
             title="删除项目"
-            className="text-red-600 hover:bg-red-50 hover:text-red-700"
+            className="text-(--color-danger) hover:bg-(--color-danger-soft) hover:text-(--color-danger)"
           >
             <Trash2 />
           </Button>
@@ -392,7 +392,7 @@ export default function ProjectPage() {
               variant="destructive"
               onClick={handleDelete}
               disabled={deleteProject.isPending}
-              className="bg-red-600 text-white hover:bg-red-700 focus-visible:ring-red-600/20"
+              className="bg-(--color-danger-fill) text-(--color-on-danger) hover:bg-(--color-danger-fill-hover) focus-visible:ring-danger/20"
             >
               {deleteProject.isPending ? <Spinner /> : <Trash2 />}
               删除项目
@@ -464,7 +464,7 @@ function EpisodeRow({
           type="button"
           onClick={onPlay}
           aria-label={`播放 ${video.title}`}
-          className="shrink-0 overflow-hidden rounded transition-opacity hover:opacity-80 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="shrink-0 overflow-hidden rounded transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
         >
           <img
             src={mediaUrl(`/videos/${video.id}/cover`)}
@@ -490,7 +490,7 @@ function EpisodeRow({
             {analyzed && (
               <Badge
                 variant="secondary"
-                className="border-emerald-200 bg-emerald-50 text-emerald-700"
+                className="border-(--color-success-border) bg-(--color-success-soft) text-(--color-success)"
               >
                 <CheckCircle2 />
                 已拆解
@@ -500,13 +500,13 @@ function EpisodeRow({
             {analyzed && latestTask?.show_id != null && (
               <Link
                 to={`/reports/${latestTask.show_id}`}
-                className="text-emerald-700 hover:underline"
+                className="text-(--color-success) hover:underline"
               >
                 查看报告
               </Link>
             )}
             {taskActive && latestTask && (
-              <span className="text-sky-700">{latestTask.stage_label}</span>
+              <span className="text-(--color-info)">{latestTask.stage_label}</span>
             )}
             {latestTask?.stage === "canceled" && <span>任务已取消</span>}
           </div>
@@ -535,7 +535,7 @@ function EpisodeRow({
             size="sm"
             disabled
             title="移出功能待集成"
-            className="text-red-600 hover:bg-red-50 hover:text-red-700"
+            className="text-(--color-danger) hover:bg-(--color-danger-soft) hover:text-(--color-danger)"
           >
             <UserMinus />
             移出
@@ -553,7 +553,7 @@ function EpisodeRow({
                   variant="link"
                   size="xs"
                   asChild
-                  className="h-auto shrink-0 px-0 text-red-700 hover:text-red-800"
+                  className="h-auto shrink-0 px-0 text-(--color-danger) hover:text-(--color-danger-hover)"
                 >
                   <Link to={`/projects/${projectId}#work-runs`}>拆解记录</Link>
                 </Button>
@@ -568,7 +568,7 @@ function EpisodeRow({
                   variant="link"
                   size="xs"
                   asChild
-                  className="h-auto shrink-0 px-0 text-red-700 hover:text-red-800"
+                  className="h-auto shrink-0 px-0 text-(--color-danger) hover:text-(--color-danger-hover)"
                 >
                   <Link to={`/projects/${projectId}#work-runs`}>拆解记录</Link>
                 </Button>
