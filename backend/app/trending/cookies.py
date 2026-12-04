@@ -1,214 +1,369 @@
-"""通过专用 Chrome 或 Edge 配置文件登录 TikTok；会话仅留在浏览器配置文件中。"""
+"""选择用户浏览器，并在该浏览器的现有用户配置文件中直接采集 TikTok 页面。"""
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import shutil
-import threading
+import socket
+import sys
 import time
+import webbrowser
 from pathlib import Path
 from typing import Any
 
 from app.core.config import settings
 
-AUTH_ERROR_MESSAGE = "请先关联 TikTok 账号"
-_BIND_TIMEOUT = 300
+AUTH_ERROR_MESSAGE = "TikTok 未登录，请在打开的浏览器中登录后重新采集"
+_CHROME_EPOCH_OFFSET = 11644473600
 _logger = logging.getLogger(__name__)
-_lock = threading.Lock()
-_cancel = threading.Event()
-_thread: threading.Thread | None = None
-_state: dict[str, Any] = {
-    "configured": False,
-    "binding": False,
-    "browser": None,
-    "error": None,
-}
 
 
 class TrendingAuthError(Exception):
-    """尚未关联 TikTok 账号。"""
+    """当前浏览器未登录 TikTok。"""
 
 
 def _browser_marker_path() -> Path:
     return settings.data_dir / "trending" / "browser.txt"
 
 
+def _read_browser() -> str:
+    try:
+        browser = _browser_marker_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return "system"
+    return browser if browser in {"system", "chrome", "edge", "firefox"} else "system"
+
+
+def _browser_user_data(browser: str) -> Path:
+    if sys.platform == "win32":
+        local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        if browser == "chrome":
+            return local / "Google" / "Chrome" / "User Data"
+        if browser == "edge":
+            return local / "Microsoft" / "Edge" / "User Data"
+        roaming = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+        return roaming / "Mozilla" / "Firefox"
+    if sys.platform == "darwin":
+        root = Path.home() / "Library" / "Application Support"
+        if browser == "chrome":
+            return root / "Google" / "Chrome"
+        if browser == "edge":
+            return root / "Microsoft Edge"
+        return root / "Firefox"
+    root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    if browser == "chrome":
+        return root / "google-chrome"
+    if browser == "edge":
+        return root / "microsoft-edge"
+    return Path.home() / ".mozilla" / "firefox"
+
+
 def _profile_path(browser: str) -> Path:
-    return settings.data_dir / "trending" / "browser-profiles" / browser
+    root = _browser_user_data(browser)
+    try:
+        state = json.loads((root / "Local State").read_text(encoding="utf-8"))
+        profile = str(state.get("profile", {}).get("last_used") or "Default")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        profile = "Default"
+    if not (root / profile).is_dir():
+        profile = "Default"
+    return root / profile
 
 
-def _logged_in(cookies: list[dict[str, Any]]) -> bool:
-    return any(
+def _firefox_profile() -> Path:
+    root = _browser_user_data("firefox")
+    try:
+        lines = (root / "profiles.ini").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        raise RuntimeError("未找到 Firefox 用户配置文件") from None
+    sections: list[dict[str, str]] = []
+    section: dict[str, str] = {}
+    for line in lines + ["[end]"]:
+        if line.startswith("[") and line.endswith("]"):
+            if section:
+                sections.append(section)
+            section = {}
+        elif "=" in line:
+            key, value = line.split("=", 1)
+            section[key] = value
+    selected = next((item for item in sections if item.get("Default") == "1"), None)
+    if selected is None:
+        raise RuntimeError("未找到 Firefox 默认用户配置文件")
+    profile = Path(selected["Path"])
+    if selected.get("IsRelative") == "1":
+        profile = root / profile
+    if not profile.is_dir():
+        raise RuntimeError("Firefox 默认用户配置文件不存在")
+    return profile
+
+
+def _resolve_browser(browser: str) -> str:
+    if browser != "system":
+        return browser
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+            )
+            prog_id, _ = winreg.QueryValueEx(key, "ProgId")
+            winreg.CloseKey(key)
+        except OSError:
+            prog_id = ""
+        normalized = prog_id.lower()
+        if "chrome" in normalized:
+            return "chrome"
+        if "msedge" in normalized or "microsoftedge" in normalized:
+            return "edge"
+        if "firefox" in normalized:
+            return "firefox"
+        raise RuntimeError("系统默认浏览器暂不支持，请选择 Chrome、Edge 或 Firefox")
+    if sys.platform == "linux":
+        try:
+            result = subprocess.run(
+                ["xdg-settings", "get", "default-web-browser"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            name = result.stdout.strip().lower()
+        except (OSError, subprocess.TimeoutExpired):
+            name = ""
+    else:
+        try:
+            name = (webbrowser.get().name or "").lower()
+        except webbrowser.Error as exc:
+            raise RuntimeError("无法识别系统默认浏览器，请手动选择 Chrome、Edge 或 Firefox") from exc
+    if "chrome" in name or "chromium" in name:
+        return "chrome"
+    if "edge" in name:
+        return "edge"
+    if "firefox" in name:
+        return "firefox"
+    raise RuntimeError("系统默认浏览器暂不支持，请选择 Chrome、Edge 或 Firefox")
+
+
+def _ensure_browser_available(browser: str) -> None:
+    if browser == "firefox":
+        _firefox_profile()
+        if sys.platform == "win32":
+            installed = any(
+                (Path(os.environ.get(name, "")) / "Mozilla Firefox" / "firefox.exe").is_file()
+                for name in ("PROGRAMFILES", "PROGRAMFILES(X86)")
+            )
+        else:
+            installed = shutil.which("firefox") is not None
+        if not installed:
+            raise RuntimeError("未找到 Firefox，请确认浏览器已安装")
+        return
+    if not _browser_user_data(browser).is_dir():
+        label = "Chrome" if browser == "chrome" else "Edge"
+        raise RuntimeError(f"未找到 {label} 用户配置文件，请确认浏览器已安装并至少启动过一次")
+
+
+def collection_proxy() -> str | None:
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value if "://" in value else f"http://{value}"
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            )
+            enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+            server, _ = winreg.QueryValueEx(key, "ProxyServer")
+            winreg.CloseKey(key)
+            if enabled:
+                choices = {}
+                for entry in str(server).split(";"):
+                    if "=" in entry:
+                        scheme, address = entry.split("=", 1)
+                        choices[scheme.lower()] = address
+                selected = choices.get("https") or choices.get("http") or str(server)
+                return selected if "://" in selected else f"http://{selected}"
+        except OSError:
+            pass
+    try:
+        with socket.create_connection(("127.0.0.1", 7897), timeout=0.2):
+            return "http://127.0.0.1:7897"
+    except OSError:
+        return None
+
+
+def browser_preference() -> str:
+    return _read_browser()
+
+
+def set_browser(browser: str) -> dict[str, str]:
+    if browser not in {"system", "chrome", "edge", "firefox"}:
+        raise ValueError("请选择系统默认浏览器、Chrome、Edge 或 Firefox")
+    resolved = _resolve_browser(browser)
+    _ensure_browser_available(resolved)
+    path = _browser_marker_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(browser, encoding="utf-8")
+    return {"browser": browser}
+
+
+def get_browser_profile() -> tuple[str, Path, str | None]:
+    browser = _resolve_browser(_read_browser())
+    _ensure_browser_available(browser)
+    if browser == "firefox":
+        return browser, _firefox_profile(), None
+    return browser, _browser_user_data(browser), _profile_path(browser).name
+
+
+def get_cookie_browser_spec() -> tuple[str, str | None, None, None]:
+    browser, profile_path, profile_name = get_browser_profile()
+    profile = str(profile_path if browser == "firefox" else profile_name)
+    return browser, profile, None, None
+
+
+def get_playwright_cookies() -> list[dict[str, Any]]:
+    browser_spec = get_cookie_browser_spec()
+    try:
+        from yt_dlp import YoutubeDL
+
+        with YoutubeDL({
+            "cookiesfrombrowser": browser_spec,
+            "quiet": True,
+            "no_warnings": True,
+            "noprogress": True,
+        }) as ydl:
+            source = [
+                cookie for cookie in ydl.cookiejar
+                if "tiktok.com" in str(cookie.domain or "").lower()
+                and cookie.name
+                and cookie.value
+            ]
+    except Exception as exc:
+        _logger.warning("从所选浏览器读取 TikTok 登录数据失败")
+        raise TrendingAuthError(
+            "无法读取浏览器登录信息，请关闭浏览器后重试"
+        ) from exc
+
+    if not any(cookie.name == "sessionid" for cookie in source):
+        raise TrendingAuthError(AUTH_ERROR_MESSAGE)
+
+    result: list[dict[str, Any]] = []
+    for cookie in source:
+        expires = cookie.expires
+        if expires and expires > 1_000_000_000_000:
+            expires = expires / 1_000_000 - _CHROME_EPOCH_OFFSET
+        if expires and expires <= time.time():
+            continue
+        item: dict[str, Any] = {
+            "name": cookie.name,
+            "value": cookie.value,
+            "domain": cookie.domain,
+            "path": cookie.path or "/",
+            "secure": bool(cookie.secure),
+            "httpOnly": bool(getattr(cookie, "_rest", {}).get("HttpOnly")),
+        }
+        if expires and 0 < expires <= 253402300799:
+            item["expires"] = int(expires)
+        result.append(item)
+    return result
+
+
+def launch_collection_browser(playwright: Any) -> tuple[Any, Any]:
+    browser, _, _ = get_browser_profile()
+    cookies = get_playwright_cookies()
+    proxy = collection_proxy()
+    if sys.platform == "win32":
+        user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+    elif sys.platform == "darwin":
+        user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+    else:
+        user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+    if browser == "firefox":
+        executable = shutil.which("firefox")
+        if sys.platform == "win32":
+            for name in ("PROGRAMFILES", "PROGRAMFILES(X86)"):
+                candidate = Path(os.environ.get(name, "")) / "Mozilla Firefox" / "firefox.exe"
+                if candidate.is_file():
+                    executable = str(candidate)
+                    break
+        options = {"executable_path": executable, "headless": True}
+        if proxy:
+            options["proxy"] = {"server": proxy}
+        instance = playwright.firefox.launch(**options)
+    else:
+        options = {
+            "channel": "chrome" if browser == "chrome" else "msedge",
+            "headless": True,
+            "args": ["--disable-blink-features=AutomationControlled"],
+            "ignore_default_args": ["--enable-automation"],
+        }
+        if proxy:
+            options["proxy"] = {"server": proxy}
+        instance = playwright.chromium.launch(**options)
+    try:
+        context = instance.new_context(
+            user_agent=user_agent,
+            locale="en-US",
+            viewport={"width": 1440, "height": 900},
+        )
+        context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
+        )
+        context.add_cookies(cookies)
+        return instance, context
+    except Exception:
+        instance.close()
+        raise
+
+
+def check_tiktok_login(context: Any, page: Any | None = None) -> None:
+    try:
+        cookies = context.cookies(["https://www.tiktok.com"])
+    except Exception:
+        cookies = []
+    if not any(
         cookie.get("name") == "sessionid"
         and cookie.get("value")
         and "tiktok.com" in str(cookie.get("domain") or "").lower()
         for cookie in cookies
-    )
-
-
-def _save_browser_marker(browser: str) -> None:
-    marker = _browser_marker_path()
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(browser, encoding="utf-8")
-
-
-def _read_browser() -> str | None:
-    try:
-        browser = _browser_marker_path().read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return browser if browser in {"chrome", "edge"} and _profile_path(browser).is_dir() else None
-
-
-def _browser_cookies() -> tuple[str, list[dict[str, Any]]]:
-    browser = _read_browser()
-    if browser is None:
+    ):
         raise TrendingAuthError(AUTH_ERROR_MESSAGE)
-    with _lock:
-        if _state["binding"]:
-            raise TrendingAuthError("请先在浏览器完成 TikTok 登录")
-
-    try:
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as playwright:
-            context = playwright.chromium.launch_persistent_context(
-                str(_profile_path(browser)),
-                channel="chrome" if browser == "chrome" else "msedge",
-                headless=True,
-                args=["--disable-blink-features=AutomationControlled"],
-                ignore_default_args=["--enable-automation"],
-            )
-            try:
-                cookies = context.cookies(["https://www.tiktok.com"])
-            finally:
-                context.close()
-    except Exception as exc:
-        _logger.warning("读取 TikTok 浏览器会话失败（%s）", browser)
-        raise TrendingAuthError("无法读取已关联浏览器，请重新关联 TikTok") from exc
-    if not _logged_in(cookies):
-        _browser_marker_path().unlink(missing_ok=True)
+    if page is not None and any(marker in str(page.url).lower() for marker in ("/login", "/passport")):
         raise TrendingAuthError(AUTH_ERROR_MESSAGE)
-    return browser, cookies
 
 
-def _cookie_text(cookies: list[dict[str, Any]]) -> str:
-    lines = ["# Netscape HTTP Cookie File", ""]
-    for cookie in cookies:
-        domain = str(cookie.get("domain") or "").lower()
-        name = str(cookie.get("name") or "")
-        value = str(cookie.get("value") or "")
-        if "tiktok.com" not in domain or not name or not value:
-            continue
-        if any(char in name + value for char in "\t\r\n"):
-            continue
-        prefix = "#HttpOnly_" if cookie.get("httpOnly") else ""
-        lines.append("\t".join((
-            prefix + domain,
-            "TRUE" if domain.startswith(".") else "FALSE",
-            str(cookie.get("path") or "/"),
-            "TRUE" if cookie.get("secure") else "FALSE",
-            str(max(0, int(cookie.get("expires") or 0))),
-            name,
-            value,
-        )))
-    if len(lines) <= 2:
-        raise TrendingAuthError(AUTH_ERROR_MESSAGE)
-    return "\n".join(lines) + "\n"
-
-
-def _bind(browser: str) -> None:
-    global _thread
-    try:
-        from playwright.sync_api import Error, sync_playwright
-
-        profile = _profile_path(browser)
-        profile.parent.mkdir(parents=True, exist_ok=True)
-        with sync_playwright() as playwright:
-            label = "Google Chrome" if browser == "chrome" else "Microsoft Edge"
-            try:
-                context = playwright.chromium.launch_persistent_context(
-                    str(profile),
-                    channel=browser if browser == "chrome" else "msedge",
-                    headless=False,
-                    args=["--no-first-run", "--disable-blink-features=AutomationControlled"],
-                    ignore_default_args=["--enable-automation"],
-                )
-            except Error as exc:
-                raise RuntimeError(f"无法启动 {label}，请确认浏览器已安装后重试") from exc
-            try:
-                page = context.pages[0] if context.pages else context.new_page()
-                page.goto("https://www.tiktok.com/login", wait_until="domcontentloaded", timeout=15_000)
-                with _lock:
-                    _state.update(binding=True, error=None)
-                deadline = time.monotonic() + _BIND_TIMEOUT
-                while time.monotonic() < deadline and not _cancel.wait(1):
-                    if _logged_in(context.cookies(["https://www.tiktok.com"])):
-                        _save_browser_marker(browser)
-                        with _lock:
-                            _state.update(configured=True, binding=False, error=None)
-                        return
-                if not _cancel.is_set():
-                    with _lock:
-                        _state.update(binding=False, error="登录等待超时，请重新关联")
-            finally:
-                context.close()
-    except Exception as exc:
-        _logger.warning("启动 TikTok 浏览器关联失败：%s", exc)
-        with _lock:
-            _state.update(binding=False, error=str(exc) or "浏览器关联失败")
-    finally:
-        with _lock:
-            if _thread is threading.current_thread():
-                _thread = None
-
-
-def session_state() -> dict[str, Any]:
-    with _lock:
-        result = dict(_state)
-    browser = _read_browser()
-    result["configured"] = browser is not None
-    if browser is not None and result["browser"] is None:
-        result["browser"] = browser
-    return result
-
-
-def start_binding(browser: str) -> dict[str, Any]:
-    global _thread
-    if browser not in {"chrome", "edge"}:
-        raise ValueError("请选择 Chrome 或 Edge")
-    with _lock:
-        if _thread is not None and _thread.is_alive():
-            raise RuntimeError("已有浏览器登录窗口正在等待")
-        _cancel.clear()
-        _state.update(binding=True, browser=browser, error=None)
-        _thread = threading.Thread(target=_bind, args=(browser,), name="tiktok-login", daemon=True)
-        _thread.start()
-        return dict(_state)
-
-
-def remove_session() -> None:
-    global _thread
-    _cancel.set()
-    with _lock:
-        thread = _thread
-    if thread is not None and thread is not threading.current_thread():
-        thread.join(timeout=10)
-        if thread.is_alive():
-            raise OSError("浏览器仍在关闭，请稍后重试")
-    _browser_marker_path().unlink(missing_ok=True)
-    shutil.rmtree(settings.data_dir / "trending" / "browser-profiles", ignore_errors=True)
-    with _lock:
-        _state.update(configured=False, binding=False, browser=None, error=None)
-        _thread = None
-    _cancel.clear()
-
-
-def sync_cookiefile() -> str:
-    _, cookies = _browser_cookies()
-    return _cookie_text(cookies)
-
-
-def get_playwright_cookies() -> list[dict[str, Any]]:
-    _, cookies = _browser_cookies()
-    return cookies
+def classify_browser_error(exc: Exception) -> str:
+    message = str(exc).lower()
+    if any(token in message for token in (
+        "err_internet_disconnected",
+        "err_name_not_resolved",
+        "err_connection_timed_out",
+        "err_connection_reset",
+        "err_tunnel_connection_failed",
+        "err_proxy_connection_failed",
+        "net::err_timed_out",
+        "timeout",
+        "timed out",
+        "name not resolved",
+    )):
+        return "网络不佳，TikTok 页面加载失败，请检查网络后重试"
+    if any(marker in message for marker in (
+        "user data directory is already in use",
+        "processsingleton",
+        "already running",
+        "profile is in use",
+        "profile locked",
+    )):
+        return "请先完全退出浏览器，再重新开始采集"
+    if isinstance(exc, TrendingAuthError):
+        return str(exc)
+    if any(marker in message for marker in ("未找到", "暂不支持", "请先完全退出")):
+        return str(exc)
+    return "TikTok 网页采集失败，请检查网络或稍后重试"

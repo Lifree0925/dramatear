@@ -1,7 +1,6 @@
 /** 热播榜页：TikTok 短剧美国榜，支持选集下载到工作台。 */
 
 import { useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import {
@@ -11,25 +10,25 @@ import {
   Flame,
   ImageOff,
   Maximize2,
+  Database,
   RefreshCw,
-  Globe2,
   X,
   XCircle,
   type LucideIcon,
 } from "lucide-react";
 import {
+  useClearTrendingCache,
   useDownloadJob,
-  useBindTrendingSession,
-  useRemoveTrendingSession,
+  useSetTrendingBrowser,
   useRefreshTrending,
   useStartTrendingDownload,
   useTrendingDramas,
   useTrendingEpisodes,
-  useTrendingSession,
+  useTrendingBrowser,
   type DownloadJobItem,
+  type TrendingBrowser,
   type TrendingDrama,
   type TrendingEpisode,
-  trendingKeys,
 } from "../api/trending";
 import { useCreateProject } from "../api/projects";
 import { PageShell } from "../components/PageShell";
@@ -68,22 +67,14 @@ const JOB_ITEM_META: Record<
 };
 
 export default function TrendingPage() {
-  const queryClient = useQueryClient();
-  const dramasQuery = useTrendingDramas();
-  const sessionQuery = useTrendingSession();
+  const browserQuery = useTrendingBrowser();
+  const dramasQuery = useTrendingDramas(browserQuery.isSuccess);
   const refresh = useRefreshTrending();
-  const bindSession = useBindTrendingSession();
-  const removeSession = useRemoveTrendingSession();
-  const [browser, setBrowser] = useState<"chrome" | "edge">("chrome");
+  const setBrowser = useSetTrendingBrowser();
+  const clearCache = useClearTrendingCache();
   const [downloading, setDownloading] = useState<TrendingDrama | null>(null);
   const [preview, setPreview] = useState<TrendingDrama | null>(null);
-  const sessionConfigured = sessionQuery.data?.configured ?? false;
-
-  useEffect(() => {
-    if (sessionConfigured) {
-      void queryClient.invalidateQueries({ queryKey: trendingKeys.shortdrama });
-    }
-  }, [queryClient, sessionConfigured]);
+  const browser: TrendingBrowser = browserQuery.data?.browser ?? "system";
 
   const data = dramasQuery.data;
   const items = data?.items ?? [];
@@ -92,9 +83,12 @@ export default function TrendingPage() {
     <PageShell
       title="热播榜"
       description={
-        data ? (
+        data && data.items.length > 0 ? (
           <span className="inline-flex flex-wrap items-center gap-x-2">
             数据更新 {formatDateTime(data.fetched_at)}
+            {data.from_cache && (
+              <span className="text-[11px] text-(--color-muted)">缓存</span>
+            )}
             {data.updated_label && (
               <span className="text-[11px] text-(--color-muted)">
                 更新于 {data.updated_label}
@@ -102,76 +96,59 @@ export default function TrendingPage() {
             )}
           </span>
         ) : (
-          "TikTok 短剧美国榜"
+          "TikTok 短剧美国榜 · 7 天缓存"
         )
       }
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          {sessionQuery.data?.binding ? (
-            <>
-              <span role="status" className="flex items-center gap-2 text-xs text-(--color-muted)">
-                <Spinner />
-                正在等待 {sessionQuery.data.browser === "edge" ? "Edge" : "Chrome"} 登录
-              </span>
-              <Button type="button" variant="ghost" onClick={() => removeSession.mutate()} disabled={removeSession.isPending}>
-                {removeSession.isPending ? <Spinner /> : <X />}
-                取消
-              </Button>
-            </>
-          ) : sessionQuery.data?.configured ? (
-            <>
-              <span className="flex items-center gap-1.5 text-xs text-emerald-600">
-                <Globe2 size={14} />
-                已关联 {sessionQuery.data.browser === "edge" ? "Edge" : "Chrome"}
-              </span>
-              <Button type="button" variant="ghost" onClick={() => removeSession.mutate()} disabled={removeSession.isPending}>
-                {removeSession.isPending ? <Spinner /> : <X />}
-                解除关联
-              </Button>
-            </>
-          ) : (
-            <>
-              <select
-                aria-label="浏览器"
-                value={browser}
-                onChange={(event) => setBrowser(event.target.value as "chrome" | "edge")}
-                className="h-8 rounded-md border border-input bg-background px-2 text-sm"
-                disabled={bindSession.isPending || removeSession.isPending}
-              >
-                <option value="chrome">Chrome</option>
-                <option value="edge">Edge</option>
-              </select>
-              <Button type="button" variant="outline" onClick={() => bindSession.mutate(browser)} disabled={bindSession.isPending || removeSession.isPending}>
-                {bindSession.isPending ? <Spinner /> : <Globe2 />}
-                关联 TikTok
-              </Button>
-            </>
-          )}
+          <select
+            aria-label="浏览器"
+            value={browser}
+            onChange={(event) => {
+              const choice = event.target.value as TrendingBrowser;
+              setBrowser.mutate(choice);
+            }}
+            className="h-8 rounded-md border border-input bg-background px-2 text-sm"
+            disabled={!browserQuery.isSuccess || setBrowser.isPending}
+          >
+            <option value="system">默认浏览器</option>
+            <option value="chrome">Chrome</option>
+            <option value="edge">Edge</option>
+            <option value="firefox">Firefox</option>
+          </select>
           <Button
             type="button"
             variant="outline"
             onClick={() => refresh.mutate()}
-            disabled={refresh.isPending}
+            disabled={refresh.isPending || clearCache.isPending}
           >
             {refresh.isPending ? <Spinner /> : <RefreshCw />}
-            刷新
+            {refresh.isPending ? "正在采集…" : "开始采集"}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => clearCache.mutate()}
+            disabled={clearCache.isPending || refresh.isPending || dramasQuery.isFetching}
+          >
+            {clearCache.isPending ? <Spinner /> : <Database />}
+            {clearCache.isSuccess ? "缓存已清除" : "清除缓存"}
           </Button>
         </div>
       }
     >
       <div className="space-y-4">
-        {sessionQuery.isError && (
+        {browserQuery.isError && (
           <ErrorNotice
-            message={errorMessage(sessionQuery.error)}
-            onRetry={() => void sessionQuery.refetch()}
+            message={errorMessage(browserQuery.error)}
+            onRetry={() => void browserQuery.refetch()}
           />
         )}
-        {(bindSession.isError || removeSession.isError) && (
+        {(setBrowser.isError || clearCache.isError) && (
           <ErrorNotice
-            message={errorMessage(bindSession.error ?? removeSession.error)}
+            message={errorMessage(setBrowser.error ?? clearCache.error)}
           />
         )}
-        {sessionQuery.data?.error && <ErrorNotice message={sessionQuery.data.error} />}
         {refresh.isError && (
           <ErrorNotice
             message={errorMessage(refresh.error)}

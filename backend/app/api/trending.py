@@ -1,9 +1,9 @@
-"""TikTok 短剧热播榜及本机会话配置接口。"""
+"""TikTok 短剧热播榜、浏览器选择及缓存管理接口。"""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -19,12 +19,7 @@ from app.trending.covers import (
     ensure_full_cover,
     full_cover_path,
 )
-from app.trending.cookies import (
-    TrendingAuthError,
-    remove_session,
-    session_state,
-    start_binding,
-)
+from app.trending.cookies import TrendingAuthError, browser_preference, set_browser
 from app.trending.download import create_download_job, get_download_job
 from app.trending.scraper import TrendingFetchError, fetch_episodes, fetch_ranking
 
@@ -40,8 +35,8 @@ class DownloadEpisode(BaseModel):
     author_unique_id: str = Field(min_length=1, max_length=200)
 
 
-class BrowserBinding(BaseModel):
-    browser: Literal["chrome", "edge"]
+class BrowserChoice(BaseModel):
+    browser: str
 
 
 class DownloadRequest(BaseModel):
@@ -68,27 +63,27 @@ def _call_upstream(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
-@router.get("/session")
-def get_session_status() -> dict[str, Any]:
-    return session_state()
-
-
-@router.post("/session", status_code=202)
-def bind_session(payload: BrowserBinding) -> dict[str, Any]:
+@router.get("/browser")
+def get_browser_preference() -> dict[str, str]:
     try:
-        return start_binding(payload.browser)
+        return {"browser": browser_preference()}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.put("/browser")
+def put_browser_preference(payload: BrowserChoice) -> dict[str, str]:
+    try:
+        return set_browser(payload.browser)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.delete("/session", status_code=204)
-def delete_session() -> None:
-    try:
-        remove_session()
-    except OSError as exc:
-        raise HTTPException(status_code=409, detail="无法移除会话，请检查数据目录权限") from exc
+@router.delete("/cache")
+def delete_trending_cache() -> dict[str, int]:
+    return {"removed": cache.clear_cache()}
 
 
 @router.get("/shortdrama")

@@ -19,6 +19,7 @@ import httpx
 from PIL import Image
 
 from app.core.config import settings
+from app.trending.cookies import collection_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -99,11 +100,17 @@ def ensure_cover(
         f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
     )
     try:
+        request_options: dict[str, Any] = {
+            "headers": {"Referer": TIKTOK_REFERER},
+            "timeout": DOWNLOAD_TIMEOUT_SECONDS,
+            "follow_redirects": True,
+        }
+        proxy = collection_proxy()
+        if proxy:
+            request_options["proxy"] = proxy
         response = httpx.get(
             url,
-            headers={"Referer": TIKTOK_REFERER},
-            timeout=DOWNLOAD_TIMEOUT_SECONDS,
-            follow_redirects=True,
+            **request_options,
         )
         if response.status_code != 200:
             raise RuntimeError(f"封面下载返回 {response.status_code}")
@@ -139,11 +146,17 @@ def ensure_full_cover(
         f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
     )
     try:
+        request_options: dict[str, Any] = {
+            "headers": {"Referer": TIKTOK_REFERER},
+            "timeout": FULL_DOWNLOAD_TIMEOUT_SECONDS,
+            "follow_redirects": True,
+        }
+        proxy = collection_proxy()
+        if proxy:
+            request_options["proxy"] = proxy
         response = httpx.get(
             url,
-            headers={"Referer": TIKTOK_REFERER},
-            timeout=FULL_DOWNLOAD_TIMEOUT_SECONDS,
-            follow_redirects=True,
+            **request_options,
         )
         if response.status_code != 200:
             raise RuntimeError(f"原图下载返回 {response.status_code}")

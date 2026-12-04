@@ -7,7 +7,6 @@ TikTok 下载对并发敏感，且 import_video 会写 SQLite；串行最稳。�
 from __future__ import annotations
 
 import copy
-import io
 import logging
 import shutil
 import threading
@@ -22,7 +21,11 @@ from app.core.config import settings
 from app.models.project import Project
 from app.models.video import Video
 from app.pipeline.p0_download.downloader import LocalPathSource, import_video
-from app.trending.cookies import TrendingAuthError, sync_cookiefile
+from app.trending.cookies import (
+    TrendingAuthError,
+    collection_proxy,
+    get_cookie_browser_spec,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +115,7 @@ def _attach_to_project(
 
 def _download_one(
     db_factory: Callable[[], Any],
-    cookie_text: str,
+    browser_spec: tuple[str, str | None, None, None],
     drama_title: str,
     episode: dict[str, Any],
     work_dir: Path,
@@ -128,8 +131,7 @@ def _download_one(
 
     url = f"https://www.tiktok.com/@{author}/video/{item_id}"
     options = {
-        # yt-dlp 会写回 cookie jar，避免覆盖或在用户移除后重建会话文件。
-        "cookiefile": io.StringIO(cookie_text),
+        "cookiesfrombrowser": browser_spec,
         "format": "mp4/best",
         "outtmpl": str(work_dir / "%(id)s.%(ext)s"),
         "quiet": True,
@@ -137,6 +139,9 @@ def _download_one(
         "noprogress": True,
         "noplaylist": True,
     }
+    proxy = collection_proxy()
+    if proxy:
+        options["proxy"] = proxy
     with YoutubeDL(options) as ydl:
         ydl.extract_info(url, download=True)
 
@@ -174,22 +179,22 @@ def _run_job(
     try:
         work_dir.mkdir(parents=True, exist_ok=True)
         try:
-            cookie_text = sync_cookiefile()
+            browser_spec = get_cookie_browser_spec()
             cookie_error: str | None = None
         except TrendingAuthError as exc:
-            cookie_text = None
+            browser_spec = None
             cookie_error = str(exc)
 
         for episode in episodes:
             ep = int(episode.get("ep") or 0)
-            if cookie_error or cookie_text is None:
+            if cookie_error or browser_spec is None:
                 _finish_item(job_id, ep, status="failed", error=cookie_error)
                 continue
             _update_item(job_id, ep, status="downloading", error=None)
             try:
                 video_id, attach_error = _download_one(
                     db_factory,
-                    cookie_text,
+                    browser_spec,
                     drama_title,
                     episode,
                     work_dir,

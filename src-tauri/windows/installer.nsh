@@ -11,16 +11,8 @@ Var DTDataDirectoryInput
 Var DTDataDirectoryBrowse
 
 !macro NSIS_HOOK_PREFINISHPAGE
-  Page custom DTDataDirectoryPageCreate DTDataDirectoryPageLeave "" DTDataDirectoryPagePre
+  Page custom DTDataDirectoryPageCreate DTDataDirectoryPageLeave ""
 !macroend
-
-Function DTDataDirectoryPagePre
-  IfSilent dtDataDirectorySkipPage
-  IfFileExists "$APPDATA\com.dramatear.desktop\data-location.json" dtDataDirectorySkipPage
-  Return
-dtDataDirectorySkipPage:
-  Abort
-FunctionEnd
 
 Function DTDataDirectoryPageCreate
   nsDialogs::Create 1018
@@ -28,6 +20,7 @@ Function DTDataDirectoryPageCreate
   ${If} $0 == error
     Abort
   ${EndIf}
+  IfFileExists "$APPDATA\com.dramatear.desktop\data-location.json" dtDataDirectoryAlreadySet
   ${NSD_CreateLabel} 0 0 100% 22u "数据位置 / Data location"
   Pop $0
   ${NSD_CreateLabel} 0 25u 100% 25u "视频、任务和报告将保存在此文件夹。可在设置中迁移。"
@@ -37,6 +30,11 @@ Function DTDataDirectoryPageCreate
   ${NSD_CreateButton} 79% 52u 21% 14u "浏览… / Browse"
   Pop $DTDataDirectoryBrowse
   ${NSD_OnClick} $DTDataDirectoryBrowse DTDataDirectoryBrowseClick
+  nsDialogs::Show
+  Return
+dtDataDirectoryAlreadySet:
+  ${NSD_CreateLabel} 0 0 100% 30u "数据目录已设置。要更改位置，请在应用的设置中操作。"
+  Pop $0
   nsDialogs::Show
 FunctionEnd
 
@@ -51,15 +49,38 @@ dtDataDirectoryBrowseDone:
 FunctionEnd
 
 Function DTDataDirectoryPageLeave
+  IfFileExists "$APPDATA\com.dramatear.desktop\data-location.json" dtDataDirectoryUnchanged
   ${NSD_GetText} $DTDataDirectoryInput $DTDataDirectory
   ${If} $DTDataDirectory == ""
     MessageBox MB_ICONEXCLAMATION|MB_OK "请选择数据保存目录 / Choose a data folder."
     Abort
   ${EndIf}
+  GetFullPathName $DTDataDirectory "$DTDataDirectory"
   ${StrRep} $DTDataDirectory $DTDataDirectory "$\\" "/"
   ${StrRep} $0 $APPDATA "$\\" "/"
   StrCpy $1 "$0/com.dramatear.desktop"
+  GetFullPathName $1 "$1"
+  ${StrRep} $1 $1 "$\\" "/"
   StrCmp /I $DTDataDirectory $1 dtDataDirectoryUnchanged
+
+  FindFirst $R0 $R1 "$DTDataDirectory\*.*"
+  IfErrors dtDataDirectoryEmpty
+  StrCmp $R1 "." dtDataDirectoryFindNext
+  StrCmp $R1 ".." dtDataDirectoryFindNext
+  FindClose $R0
+  MessageBox MB_ICONEXCLAMATION|MB_OK "请选择空文件夹 / Choose an empty folder."
+  Abort
+dtDataDirectoryFindNext:
+  FindNext $R0 $R1
+  IfErrors dtDataDirectoryClose
+  StrCmp $R1 "." dtDataDirectoryFindNext
+  StrCmp $R1 ".." dtDataDirectoryFindNext
+  FindClose $R0
+  MessageBox MB_ICONEXCLAMATION|MB_OK "请选择空文件夹 / Choose an empty folder."
+  Abort
+dtDataDirectoryClose:
+  FindClose $R0
+dtDataDirectoryEmpty:
 
   CreateDirectory "$APPDATA\com.dramatear.desktop"
   FileOpen $0 "$APPDATA\com.dramatear.desktop\data-location.json.tmp" w

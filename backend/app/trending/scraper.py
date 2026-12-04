@@ -1,10 +1,9 @@
-"""通过浏览器读取 TikTok 热播榜与剧集，使用用户主动导入的会话。"""
+"""通过用户选择的浏览器静默访问 TikTok 页面并监听榜单数据响应。"""
 
 from __future__ import annotations
 
 import logging
 import re
-import sys
 import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -14,7 +13,12 @@ if TYPE_CHECKING:
 
 from app.trending import cache
 from app.trending.covers import prefetch_covers, prefetch_full_covers
-from app.trending.cookies import get_playwright_cookies
+from app.trending.cookies import (
+    TrendingAuthError,
+    check_tiktok_login,
+    classify_browser_error,
+    launch_collection_browser,
+)
 from app.trending.themes_zh import translate_themes
 
 logger = logging.getLogger(__name__)
@@ -41,44 +45,6 @@ def _playwright_context():
     except ImportError as exc:
         raise TrendingFetchError("热播榜浏览器组件不可用，请检查后端安装") from exc
     return sync_playwright()
-
-
-def _browser_launch_kwargs() -> dict[str, Any]:
-    """Windows 安装包不自带 Chromium，优先复用系统 Edge；其他平台用 Playwright 默认 chromium。"""
-    kwargs: dict[str, Any] = {
-        "headless": True,
-    }
-    if sys.platform == "win32":
-        kwargs["channel"] = "msedge"
-    return kwargs
-
-
-def _launch_browser(playwright: Any):
-    from playwright.sync_api import Error
-
-    kwargs = _browser_launch_kwargs()
-    try:
-        return playwright.chromium.launch(**kwargs)
-    except Error as exc:
-        logger.debug("启动热播榜浏览器失败：%s", exc)
-        if "channel" not in kwargs:
-            raise TrendingFetchError("无法启动热播榜浏览器，请检查浏览器安装") from exc
-
-    # 用户未安装 Edge 时退回 Playwright 自带 chromium；安装包未内置时同样会失败
-    fallback = {key: value for key, value in kwargs.items() if key != "channel"}
-    try:
-        return playwright.chromium.launch(**fallback)
-    except Error as exc:
-        raise TrendingFetchError("未找到可用浏览器：请安装 Microsoft Edge 后重试") from exc
-
-
-def _new_page(browser: Any, cookies: list[dict[str, Any]]) -> Page:
-    context = browser.new_context(
-        locale="en-US",
-        viewport={"width": 1440, "height": 900},
-    )
-    context.add_cookies(cookies)
-    return context.new_page()
 
 
 def _response_json(response: Response) -> dict[str, Any] | None:
@@ -139,9 +105,12 @@ def _extract_updated_label(page: Page) -> str | None:
     return (match.group(0) if match else text).strip() or None
 
 
-def _ranking_callback(sink: list[dict[str, Any]]):
+def _ranking_callback(sink: list[dict[str, Any]], failures: list[int]):
     def _handle(response: Response) -> None:
         if RANKING_API_MARKER not in response.url:
+            return
+        if response.status >= 400:
+            failures.append(response.status)
             return
         payload = _response_json(response)
         if payload and payload.get("dramaList"):
@@ -150,12 +119,15 @@ def _ranking_callback(sink: list[dict[str, Any]]):
     return _handle
 
 
-def _episode_callback(sink: list[dict[str, Any]]):
+def _episode_callback(sink: list[dict[str, Any]], failures: list[int]):
     def _handle(response: Response) -> None:
         if EPISODE_API_MARKER not in response.url:
             return
+        if response.status >= 400:
+            failures.append(response.status)
+            return
         payload = _response_json(response)
-        if payload and payload.get("itemList"):
+        if payload and isinstance(payload.get("itemList"), list):
             sink.append(payload)
 
     return _handle
@@ -197,50 +169,53 @@ def _parse_ranking(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
-def _scrape_ranking(cookies: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str | None]:
+def _scrape_ranking() -> tuple[list[dict[str, Any]], str | None]:
     captured: list[dict[str, Any]] = []
+    failures: list[int] = []
     deadline = time.monotonic() + RANKING_TIMEOUT_SECONDS
     with _playwright_context() as playwright:
-        browser = _launch_browser(playwright)
+        browser, context = launch_collection_browser(playwright)
         try:
-            page = _new_page(browser, cookies)
-            page.on("response", _ranking_callback(captured))
-            page.goto(RANKING_PAGE, wait_until="domcontentloaded", timeout=45_000)
-            page.wait_for_timeout(8_000)
-            try:
-                page.get_by_text("Rankings", exact=True).first.click(timeout=8_000)
-            except Exception:  # noqa: BLE001 某些版本默认就在榜单页，点击仅用于确保状态
-                logger.debug("未找到 Rankings 入口，继续等待接口响应")
+            page = context.pages[0] if context.pages else context.new_page()
+            page.on("response", _ranking_callback(captured, failures))
+            page.goto(RANKING_PAGE, wait_until="domcontentloaded", timeout=30_000)
+            check_tiktok_login(context, page)
+            page.mouse.move(620, 420)
+            page.wait_for_timeout(350)
+            page.mouse.wheel(0, 480)
+            page.wait_for_timeout(650)
             while not captured and time.monotonic() < deadline:
                 page.wait_for_timeout(500)
             updated_label = _extract_updated_label(page) if captured else None
+        except Exception as exc:
+            if isinstance(exc, TrendingAuthError):
+                raise
+            raise TrendingFetchError(classify_browser_error(exc)) from exc
         finally:
+            context.close()
             browser.close()
 
     if not captured:
-        raise TrendingFetchError(
-            "抓取 TikTok 热播榜超时：请检查网络或重新导入 TikTok 会话"
-        )
+        if 403 in failures or 429 in failures:
+            raise TrendingFetchError("TikTok 暂时限制了当前网络的榜单请求，请稍后重试")
+        raise TrendingFetchError("网络不佳或 TikTok 页面暂不可用，请检查网络后重试")
     return _parse_ranking(captured[0]), updated_label
 
 
 def fetch_ranking(*, refresh: bool = False) -> dict[str, Any]:
-    """返回榜单；默认优先使用 1 小时内的本地缓存。"""
+    """返回榜单；默认优先使用 7 天内的本地缓存。"""
     if not refresh:
         cached = cache.load_ranking()
         if cached is not None:
             return {**cached, "from_cache": True}
 
-    cookies = get_playwright_cookies()
     try:
-        items, updated_label = _scrape_ranking(cookies)
+        items, updated_label = _scrape_ranking()
     except TrendingFetchError:
         raise
     except Exception as exc:  # noqa: BLE001 浏览器异常统一转成用户可读错误
         logger.warning("抓取 TikTok 热播榜失败：%s", exc)
-        raise TrendingFetchError(
-            "抓取 TikTok 热播榜失败：请检查网络或重新导入 TikTok 会话"
-        ) from exc
+        raise TrendingFetchError(classify_browser_error(exc)) from exc
 
     if not items:
         raise TrendingFetchError("TikTok 热播榜暂无数据，请稍后重试")
@@ -267,21 +242,30 @@ def _parse_episode_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return episodes
 
 
-def _scrape_episodes(drama_id: str, cookies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _scrape_episodes(drama_id: str) -> list[dict[str, Any]]:
     captured: list[dict[str, Any]] = []
+    failures: list[int] = []
     deadline = time.monotonic() + EPISODE_TIMEOUT_SECONDS
     url = EPISODE_PAGE.format(drama_id=drama_id)
     with _playwright_context() as playwright:
-        browser = _launch_browser(playwright)
+        browser, context = launch_collection_browser(playwright)
         try:
-            page = _new_page(browser, cookies)
-            page.on("response", _episode_callback(captured))
+            page = context.pages[0] if context.pages else context.new_page()
+            page.on("response", _episode_callback(captured, failures))
             page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+            check_tiktok_login(context, page)
+            page.mouse.move(620, 420)
+            page.mouse.wheel(0, 480)
             while not captured and time.monotonic() < deadline:
                 page.wait_for_timeout(500)
         finally:
+            context.close()
             browser.close()
-    return _parse_episode_items(captured[0]) if captured else []
+    if not captured:
+        if 403 in failures or 429 in failures:
+            raise TrendingFetchError("TikTok 暂时限制了当前网络的剧集请求，请稍后重试")
+        raise TrendingFetchError("网络不佳，TikTok 剧集列表未能加载，请检查网络后重试")
+    return _parse_episode_items(captured[0])
 
 
 def fetch_episodes(
@@ -289,19 +273,22 @@ def fetch_episodes(
     first_item_id: str | None = None,
     author_unique_id: str | None = None,
 ) -> dict[str, Any]:
-    """返回剧集列表；接口无数据时用榜单里的首集兜底。
+    """返回剧集列表；无响应时按网络错误提示，明确空列表才用榜单首集兜底。
 
     TikTok 偶发返回空 itemList（风控/临时超时），失败或空结果重试一次，
     避免把瞬时异常误判成「只有一集」。
     """
-    cookies = get_playwright_cookies()
+    cached = cache.load_episodes(drama_id)
+    if cached is not None:
+        return {**cached, "from_cache": True}
+
     episodes: list[dict[str, Any]] = []
     errors = 0
     last_error: Exception | None = None
     for attempt in range(2):
         try:
-            episodes = _scrape_episodes(drama_id, cookies)
-        except TrendingFetchError:
+            episodes = _scrape_episodes(drama_id)
+        except (TrendingFetchError, TrendingAuthError):
             raise
         except Exception as exc:  # noqa: BLE001 浏览器异常统一转成用户可读错误
             errors += 1
@@ -315,13 +302,15 @@ def fetch_episodes(
             break
 
     if episodes:
-        return {"episodes": episodes[:MAX_EPISODES], "fallback": False}
+        result = {"episodes": episodes[:MAX_EPISODES], "fallback": False}
+        cache.save_episodes(drama_id, result)
+        return {**result, "from_cache": False}
     if errors >= 2 and last_error is not None:
-        raise TrendingFetchError("获取剧集列表失败：请检查网络后重试") from last_error
-        return {"episodes": episodes[:MAX_EPISODES], "fallback": False}
+        raise TrendingFetchError(classify_browser_error(last_error)) from last_error
     if first_item_id:
         return {
             "episodes": [{"ep": 1, "item_id": str(first_item_id), "title": "第1集"}],
             "fallback": True,
+            "from_cache": False,
         }
     raise TrendingFetchError("获取剧集列表失败：该剧集暂不可访问，请稍后重试")

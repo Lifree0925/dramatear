@@ -98,12 +98,16 @@ def run_migrations_if_needed() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     run_migrations_if_needed()
+    from app.trending.cache import start_cache_cleaner, stop_cache_cleaner
+
+    start_cache_cleaner()
     # Worker 跟随单实例后端生命周期；启动时自动续跑上次未完成任务
     start_worker()
     try:
         yield
     finally:
         stop_worker()
+        stop_cache_cleaner()
 
 
 def create_app() -> FastAPI:

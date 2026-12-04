@@ -467,7 +467,7 @@ def test_cover_api_uses_expired_ranking_cache_for_url(
         }
     )
     path = cache.ranking_cache_path()
-    old = time.time() - cache.RANKING_CACHE_TTL - 5
+    old = time.time() - 3600 - 5
     os.utime(path, (old, old))
 
     def fake_ensure(drama_id: str, url: str, **kwargs: object) -> Path:

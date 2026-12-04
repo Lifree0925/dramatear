@@ -123,8 +123,8 @@ const HELP_SECTIONS: { title: string; items: string[] }[] = [
   {
     title: "热播榜",
     items: [
-      "数据来自 TikTok 官方 Short Dramas 美国榜，榜单缓存 1 小时。",
-      "关联 Chrome 或 Edge 中的 TikTok 账号后，可通过真实浏览器会话获取榜单与剧集。",
+      "数据来自 TikTok 官方 Short Dramas 美国榜，榜单和剧集缓存 7 天。",
+      "开始采集后会在后台使用所选浏览器访问 TikTok 页面；未登录或网络异常时会提示原因。",
       "选集下载会按剧名自动创建项目，视频直接归入该项目并写入集号。",
       "封面会缓存到本地数据目录，封面签名过期也不影响列表与详情展示。",
     ],

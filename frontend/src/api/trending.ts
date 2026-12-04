@@ -1,7 +1,7 @@
 /** 热播榜 API：TikTok 短剧美国榜、选集与下载任务进度。 */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, deleteJson, getJson, postJson } from "./client";
+import { ApiError, deleteJson, getJson, postJson, putJson } from "./client";
 
 const TRENDING_STALE_TIME = 5 * 60_000;
 const JOB_POLL_MS = 1000;
@@ -28,12 +28,8 @@ export interface TrendingListPayload {
   items: TrendingDrama[];
 }
 
-export interface TrendingSessionPayload {
-  configured: boolean;
-  binding: boolean;
-  browser: "chrome" | "edge" | null;
-  error: string | null;
-}
+export type TrendingBrowser = "system" | "chrome" | "edge" | "firefox";
+export interface TrendingBrowserPayload { browser: TrendingBrowser; }
 
 export interface TrendingEpisode {
   ep: number;
@@ -80,7 +76,7 @@ export interface DownloadJob {
 
 export const trendingKeys = {
   shortdrama: ["trending", "shortdrama"] as const,
-  session: ["trending", "session"] as const,
+  browser: ["trending", "browser"] as const,
   episodes: (dramaId: string, firstItemId: string, authorUniqueId: string) =>
     [
       "trending",
@@ -93,44 +89,54 @@ export const trendingKeys = {
   downloadJob: (jobId: string) => ["trending", "download", jobId] as const,
 };
 
-export function useTrendingSession() {
+export function useTrendingBrowser() {
   return useQuery({
-    queryKey: trendingKeys.session,
-    queryFn: () => getJson<TrendingSessionPayload>("/trending/session"),
+    queryKey: trendingKeys.browser,
+    queryFn: () => getJson<TrendingBrowserPayload>("/trending/browser"),
     retry: (failureCount, error) =>
       !(error instanceof ApiError && error.status < 500) && failureCount < 2,
-    refetchInterval: (query) => query.state.data?.binding ? 1000 : false,
   });
 }
 
-export function useBindTrendingSession() {
+export function useSetTrendingBrowser() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (browser: "chrome" | "edge") =>
-      postJson<TrendingSessionPayload>("/trending/session", { browser }),
+    mutationFn: (browser: TrendingBrowser) =>
+      putJson<TrendingBrowserPayload>("/trending/browser", { browser }),
+    onMutate: (browser) => {
+      queryClient.setQueryData<TrendingBrowserPayload>(trendingKeys.browser, { browser });
+    },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: trendingKeys.session });
+      void queryClient.invalidateQueries({ queryKey: trendingKeys.browser });
       void queryClient.invalidateQueries({ queryKey: trendingKeys.shortdrama });
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: trendingKeys.browser });
     },
   });
 }
 
-export function useRemoveTrendingSession() {
+export function useClearTrendingCache() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () => deleteJson("/trending/session"),
+    mutationFn: () => deleteJson<{ removed: number }>("/trending/cache"),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: trendingKeys.session });
-      void queryClient.invalidateQueries({ queryKey: trendingKeys.shortdrama });
+      queryClient.setQueryData<TrendingListPayload>(trendingKeys.shortdrama, {
+        fetched_at: "",
+        updated_label: null,
+        from_cache: true,
+        items: [],
+      });
     },
   });
 }
 
-export function useTrendingDramas() {
+export function useTrendingDramas(enabled = true) {
   return useQuery({
     queryKey: trendingKeys.shortdrama,
     queryFn: () => getJson<TrendingListPayload>("/trending/shortdrama"),
     staleTime: TRENDING_STALE_TIME,
+    enabled,
   });
 }
 

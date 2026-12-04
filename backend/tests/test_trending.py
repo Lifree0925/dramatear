@@ -13,7 +13,6 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from playwright.sync_api import Error as PlaywrightError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -30,11 +29,7 @@ from app.trending import cache
 from app.trending import cookies as cookies_mod
 from app.trending import download as download_mod
 from app.trending import scraper
-from app.trending.cookies import (
-    AUTH_ERROR_MESSAGE,
-    TrendingAuthError,
-    sync_cookiefile,
-)
+from app.trending.cookies import AUTH_ERROR_MESSAGE, TrendingAuthError
 from app.trending.scraper import TrendingFetchError
 
 @pytest.fixture(autouse=True)
@@ -42,58 +37,74 @@ def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     data_dir = tmp_path / "dt_data"
     data_dir.mkdir()
     monkeypatch.setattr(settings, "data_dir", data_dir)
-    with cookies_mod._lock:
-        cookies_mod._state.update(configured=False, binding=False, browser=None, error=None)
-        cookies_mod._thread = None
-        cookies_mod._cancel.clear()
     return data_dir
 
 
-def test_browser_session_stays_in_profile_and_unbind_removes_it(
-    monkeypatch: pytest.MonkeyPatch,
+def test_browser_preference_uses_selected_user_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    profile = cookies_mod._profile_path("edge")
+    profile = tmp_path / "Google" / "Chrome" / "User Data" / "Default"
     profile.mkdir(parents=True)
-    (profile / "Preferences").write_text("synthetic browser state")
-    cookies = [{
-        "domain": ".tiktok.com", "name": "sessionid", "value": "synthetic-value",
-        "path": "/", "secure": True, "httpOnly": True,
-    }]
-    cookies_mod._save_browser_marker("edge")
-    browser_cookies = cookies_mod._browser_cookies
-    monkeypatch.setattr(cookies_mod, "_browser_cookies", lambda: ("edge", cookies))
-    assert cookies_mod.session_state()["configured"] is True
-    assert cookies_mod.session_state()["browser"] == "edge"
-    cookie_text = sync_cookiefile()
-    assert "synthetic-value" in cookie_text
-    assert cookies_mod.get_playwright_cookies() == cookies
+    (profile.parent / "Local State").write_text(
+        '{"profile":{"last_used":"Default"}}', encoding="utf-8"
+    )
+    monkeypatch.setattr(cookies_mod, "_resolve_browser", lambda value: value)
+    monkeypatch.setattr(cookies_mod, "_ensure_browser_available", lambda _browser: None)
+    monkeypatch.setattr(
+        cookies_mod,
+        "_browser_user_data",
+        lambda browser: profile.parent.parent if browser == "chrome" else tmp_path,
+    )
+    monkeypatch.setattr(cookies_mod, "_profile_path", lambda _browser: profile)
+
+    cookies_mod.set_browser("chrome")
+    assert cookies_mod.browser_preference() == "chrome"
+    assert cookies_mod.get_browser_profile() == ("chrome", profile.parent.parent, "Default")
     assert not (settings.data_dir / "trending" / "session.txt").exists()
 
-    cookies_mod.remove_session()
-    assert not cookies_mod._browser_marker_path().exists()
-    assert not profile.exists()
-    assert cookies_mod.session_state()["configured"] is False
-    monkeypatch.setattr(cookies_mod, "_browser_cookies", browser_cookies)
-    with pytest.raises(TrendingAuthError, match=AUTH_ERROR_MESSAGE):
-        sync_cookiefile()
 
-
-def test_browser_session_api_starts_only_supported_browsers(
+def test_browser_preference_api_accepts_system_and_explicit_browser(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[str] = []
-    monkeypatch.setattr(trending_api, "start_binding", lambda browser: calls.append(browser) or {
-        "configured": False, "binding": True, "browser": browser, "error": None,
-    })
-    url = "/api/trending/session"
-    assert client.get(url).json()["configured"] is False
-    for browser in ("chrome", "edge"):
-        response = client.post(url, json={"browser": browser})
-        assert response.status_code == 202
-        assert response.json()["binding"] is True
-    invalid = client.post(url, json={"browser": "default"})
-    assert invalid.status_code == 422
-    assert calls == ["chrome", "edge"]
+
+    def fake_set_browser(browser: str) -> dict[str, str]:
+        if browser not in {"system", "chrome", "edge", "firefox"}:
+            raise ValueError("不支持的浏览器")
+        calls.append(browser)
+        return {"browser": browser}
+
+    monkeypatch.setattr(trending_api, "set_browser", fake_set_browser)
+    url = "/api/trending/browser"
+    assert client.get(url).json() == {"browser": "system"}
+    for browser in ("system", "chrome", "edge", "firefox"):
+        response = client.put(url, json={"browser": browser})
+        assert response.status_code == 200
+        assert response.json() == {"browser": browser}
+    invalid = client.put(url, json={"browser": "default"})
+    assert invalid.status_code == 400
+    assert calls == ["system", "chrome", "edge", "firefox"]
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ("net::ERR_NAME_NOT_RESOLVED", "网络不佳"),
+        ("Firefox is already running", "完全退出浏览器"),
+        ("未找到 Firefox", "未找到 Firefox"),
+    ],
+)
+def test_browser_collection_errors_are_actionable(error: str, expected: str) -> None:
+    assert expected in cookies_mod.classify_browser_error(RuntimeError(error))
+
+
+def test_manual_cache_clear_api_reports_removed_entries(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(trending_api.cache, "clear_cache", lambda: 7)
+    response = client.delete("/api/trending/cache")
+    assert response.status_code == 200
+    assert response.json() == {"removed": 7}
 
 
 def test_ranking_cache_ttl_and_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,6 +118,70 @@ def test_ranking_cache_ttl_and_roundtrip(monkeypatch: pytest.MonkeyPatch) -> Non
 
     os.utime(path, (old, old))
     assert cache.load_ranking() is None
+
+
+def test_cache_expiry_and_manual_clear_remove_ranking_episodes_and_covers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache.save_ranking({"fetched_at": "now", "items": []})
+    cache.save_episodes("42", {"episodes": [{"ep": 1, "item_id": "1"}], "fallback": False})
+    cover = settings.data_dir / "trending" / "covers" / "42.jpg"
+    cover.parent.mkdir(parents=True)
+    cover.write_bytes(b"cover")
+    old = time.time() - cache.RANKING_CACHE_TTL - 1
+    for path in (cache.ranking_cache_path(), cache.episode_cache_path("42"), cover):
+        import os
+        os.utime(path, (old, old))
+
+    assert cache.cleanup_expired_cache() == 3
+    assert cache.load_ranking() is None
+    assert cache.load_episodes("42") is None
+
+    cache.save_ranking({"fetched_at": "now", "items": []})
+    cache.save_episodes("42", {"episodes": [], "fallback": False})
+    assert cache.clear_cache() == 2
+    assert cache.load_ranking() is None
+    assert cache.load_episodes("42") is None
+
+
+def test_fetch_episodes_uses_seven_day_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    def fake_scrape(_drama_id: str) -> list[dict]:
+        nonlocal calls
+        calls += 1
+        return [{"ep": 1, "item_id": "111", "title": "EP1"}]
+
+    monkeypatch.setattr(scraper, "_scrape_episodes", fake_scrape)
+    first = scraper.fetch_episodes("42")
+    second = scraper.fetch_episodes("42")
+    assert first["from_cache"] is False
+    assert second["from_cache"] is True
+    assert calls == 1
+
+
+def test_missing_episode_response_is_not_cached_as_one_episode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_scrape(_drama_id: str) -> list[dict]:
+        raise TrendingFetchError("网络不佳，TikTok 剧集列表未能加载，请检查网络后重试")
+
+    monkeypatch.setattr(scraper, "_scrape_episodes", fail_scrape)
+    with pytest.raises(TrendingFetchError, match="网络不佳"):
+        scraper.fetch_episodes("42", first_item_id="111")
+    assert cache.load_episodes("42") is None
+
+
+def test_ranking_first_episode_fallback_is_not_cached_as_full_episode_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scraper, "_scrape_episodes", lambda _drama_id: [])
+    result = scraper.fetch_episodes("42", first_item_id="111")
+    assert result["fallback"] is True
+    assert result["from_cache"] is False
+    assert cache.load_episodes("42") is None
 
 
 def test_parse_ranking_matches_real_payload_shape() -> None:
@@ -146,70 +221,64 @@ def test_parse_ranking_matches_real_payload_shape() -> None:
     ]
 
 
-class _FakeChromium:
-    def __init__(self, failures: int = 0) -> None:
+class _FakeBrowserLauncher:
+    def __init__(self) -> None:
         self.calls: list[dict] = []
-        self.failures = failures
 
     def launch(self, **kwargs):
         self.calls.append(kwargs)
-        if len(self.calls) <= self.failures:
-            raise PlaywrightError("launch failed")
-        return "browser"
+        return _FakeBrowserInstance()
 
 
-def _fake_playwright(chromium: _FakeChromium) -> SimpleNamespace:
-    return SimpleNamespace(chromium=chromium)
+class _FakeBrowserInstance:
+    def new_context(self, **kwargs):
+        self.context_options = kwargs
+        return _FakeBrowserContext()
+
+    def close(self) -> None:
+        pass
 
 
-def test_browser_launch_kwargs_uses_msedge_on_windows(
-    monkeypatch: pytest.MonkeyPatch,
+class _FakeBrowserContext:
+    def __init__(self) -> None:
+        self.cookies: list[dict] = []
+
+    def add_cookies(self, cookies: list[dict]) -> None:
+        self.cookies = cookies
+
+    def add_init_script(self, _script: str) -> None:
+        pass
+
+
+@pytest.mark.parametrize(("browser", "channel"), [("chrome", "chrome"), ("edge", "msedge")])
+def test_collection_uses_original_chromium_user_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, browser: str, channel: str
 ) -> None:
-    monkeypatch.setattr(scraper.sys, "platform", "win32")
-    kwargs = scraper._browser_launch_kwargs()
-    assert kwargs["channel"] == "msedge"
-    assert kwargs["headless"] is True
+    user_data = tmp_path / browser / "User Data"
+    profile = user_data / "Profile 2"
+    profile.mkdir(parents=True)
+    monkeypatch.setattr(cookies_mod, "_read_browser", lambda: browser)
+    monkeypatch.setattr(cookies_mod, "_resolve_browser", lambda value: value)
+    monkeypatch.setattr(cookies_mod, "_ensure_browser_available", lambda _browser: None)
+    monkeypatch.setattr(cookies_mod, "_browser_user_data", lambda _browser: user_data)
+    monkeypatch.setattr(cookies_mod, "_profile_path", lambda _browser: profile)
+    monkeypatch.setattr(cookies_mod, "collection_proxy", lambda: None)
+    monkeypatch.setattr(cookies_mod, "get_playwright_cookies", lambda: [{
+        "name": "sessionid", "value": "synthetic", "domain": ".tiktok.com"
+    }])
+    launcher = _FakeBrowserLauncher()
+    instance, context = cookies_mod.launch_collection_browser(SimpleNamespace(chromium=launcher))
 
-
-def test_browser_launch_kwargs_defaults_to_chromium_elsewhere(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(scraper.sys, "platform", "linux")
-    kwargs = scraper._browser_launch_kwargs()
-    assert "channel" not in kwargs
-    assert kwargs["headless"] is True
-
-
-def test_launch_browser_falls_back_to_bundled_chromium_on_windows(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(scraper.sys, "platform", "win32")
-    chromium = _FakeChromium(failures=1)
-    assert scraper._launch_browser(_fake_playwright(chromium)) == "browser"
-    assert chromium.calls[0]["channel"] == "msedge"
-    assert "channel" not in chromium.calls[1]
-
-
-def test_launch_browser_windows_without_any_browser_raises_edge_hint(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(scraper.sys, "platform", "win32")
-    chromium = _FakeChromium(failures=2)
-    with pytest.raises(TrendingFetchError) as excinfo:
-        scraper._launch_browser(_fake_playwright(chromium))
-    assert str(excinfo.value) == "未找到可用浏览器：请安装 Microsoft Edge 后重试"
-    assert len(chromium.calls) == 2
-
-
-def test_launch_browser_non_windows_does_not_retry_without_channel(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(scraper.sys, "platform", "linux")
-    chromium = _FakeChromium(failures=1)
-    with pytest.raises(TrendingFetchError):
-        scraper._launch_browser(_fake_playwright(chromium))
-    assert len(chromium.calls) == 1
-    assert "channel" not in chromium.calls[0]
+    assert isinstance(instance, _FakeBrowserInstance)
+    assert instance.context_options["user_agent"].startswith("Mozilla/5.0")
+    assert instance.context_options["locale"] == "en-US"
+    assert context.cookies[0]["value"] == "synthetic"
+    assert launcher.calls == [{
+        "channel": channel,
+        "headless": True,
+        "args": ["--disable-blink-features=AutomationControlled"],
+        "ignore_default_args": ["--enable-automation"],
+    }]
 
 
 def test_parse_episode_items_assigns_sequential_episodes() -> None:
@@ -408,7 +477,7 @@ def test_download_job_marks_partial_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     cookie = "# Netscape HTTP Cookie File\n"
-    monkeypatch.setattr(download_mod, "sync_cookiefile", lambda: cookie)
+    monkeypatch.setattr(download_mod, "get_cookie_browser_spec", lambda: ("chrome", "Default", None, None))
 
     def fake_download_one(
         db_factory, cookie_path, drama_title, episode, work_dir, project_id=None
@@ -440,10 +509,10 @@ def test_download_job_marks_partial_failure(
 def test_download_job_without_login_marks_items_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def fake_sync_cookiefile():
+    def fake_get_cookie_browser_spec():
         raise TrendingAuthError(AUTH_ERROR_MESSAGE)
 
-    monkeypatch.setattr(download_mod, "sync_cookiefile", fake_sync_cookiefile)
+    monkeypatch.setattr(download_mod, "get_cookie_browser_spec", fake_get_cookie_browser_spec)
     job_id = download_mod.create_download_job(
         lambda: None,
         "剧",
@@ -568,7 +637,7 @@ def _patch_offline_download(
     failing_ep: int | None = None,
 ) -> None:
     cookie = "# Netscape HTTP Cookie File\n"
-    monkeypatch.setattr(download_mod, "sync_cookiefile", lambda: cookie)
+    monkeypatch.setattr(download_mod, "get_cookie_browser_spec", lambda: ("chrome", "Default", None, None))
     monkeypatch.setattr(download_mod, "YoutubeDL", _FakeYDL)
 
     def fake_import_video(source, db):
