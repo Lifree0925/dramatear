@@ -98,6 +98,46 @@ def test_browser_collection_errors_are_actionable(error: str, expected: str) -> 
     assert expected in cookies_mod.classify_browser_error(RuntimeError(error))
 
 
+@pytest.mark.parametrize(
+    "error",
+    ["net::ERR_PROXY_CONNECTION_FAILED", "net::ERR_TUNNEL_CONNECTION_FAILED"],
+)
+def test_proxy_connection_errors_name_the_proxy_problem(error: str) -> None:
+    message = cookies_mod.classify_browser_error(RuntimeError(error))
+    assert "Clash Verge" in message
+
+
+def test_linux_system_browser_resolution_uses_xdg_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cookies_mod.sys, "platform", "linux")
+    monkeypatch.setattr(
+        cookies_mod.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(stdout="google-chrome.desktop\n"),
+    )
+
+    assert cookies_mod._resolve_browser("system") == "chrome"
+
+
+def test_windows_system_proxy_takes_priority_over_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_winreg = SimpleNamespace(
+        HKEY_CURRENT_USER=1,
+        OpenKey=lambda *_args: "internet-settings",
+        QueryValueEx=lambda _key, name: (1, 0)
+        if name == "ProxyEnable"
+        else ("127.0.0.1:7900", 0),
+        CloseKey=lambda _key: None,
+    )
+    monkeypatch.setattr(cookies_mod.sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7897")
+
+    assert cookies_mod.collection_proxy() == "http://127.0.0.1:7900"
+
+
 def test_manual_cache_clear_api_reports_removed_entries(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -231,6 +271,8 @@ class _FakeBrowserLauncher:
 
 
 class _FakeBrowserInstance:
+    version = "158.0.4370.45"
+
     def new_context(self, **kwargs):
         self.context_options = kwargs
         return _FakeBrowserContext()
@@ -251,7 +293,7 @@ class _FakeBrowserContext:
 
 
 @pytest.mark.parametrize(("browser", "channel"), [("chrome", "chrome"), ("edge", "msedge")])
-def test_collection_uses_original_chromium_user_profile(
+def test_collection_uses_selected_chromium_channel_and_cookies(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, browser: str, channel: str
 ) -> None:
     user_data = tmp_path / browser / "User Data"
@@ -271,6 +313,9 @@ def test_collection_uses_original_chromium_user_profile(
 
     assert isinstance(instance, _FakeBrowserInstance)
     assert instance.context_options["user_agent"].startswith("Mozilla/5.0")
+    assert f"Chrome/{instance.version}" in instance.context_options["user_agent"]
+    if browser == "edge":
+        assert f"Edg/{instance.version}" in instance.context_options["user_agent"]
     assert instance.context_options["locale"] == "en-US"
     assert context.cookies[0]["value"] == "synthetic"
     assert launcher.calls == [{
@@ -279,8 +324,6 @@ def test_collection_uses_original_chromium_user_profile(
         "args": ["--disable-blink-features=AutomationControlled"],
         "ignore_default_args": ["--enable-automation"],
     }]
-
-
 def test_parse_episode_items_assigns_sequential_episodes() -> None:
     payload = {
         "itemList": [

@@ -49,7 +49,9 @@ def save_episodes(drama_id: str, payload: dict) -> None:
 
 
 def load_ranking(max_age: int = RANKING_CACHE_TTL) -> dict | None:
-    cleanup_expired_cache()
+    # max_age=0 是封面回源专用的“忽略新鲜度读取”，不能让清理器先删掉 URL 索引。
+    if max_age > 0:
+        cleanup_expired_cache()
     path = ranking_cache_path()
     try:
         age = time.time() - path.stat().st_mtime

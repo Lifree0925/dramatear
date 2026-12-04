@@ -109,3 +109,124 @@ def test_storage_state_reads_installer_utf16_pointer(tmp_path: Path):
     )
 
     assert storage_state(tmp_path) == payload
+
+
+def test_installer_choice_overlays_existing_custom_active_directory(tmp_path: Path):
+    bootstrap = tmp_path / "bootstrap"
+    source = tmp_path / "old-data"
+    target = tmp_path / "new-data"
+    bootstrap.mkdir()
+    source.mkdir()
+    target.mkdir()
+    (source / "sentinel.txt").write_text("preserved", encoding="utf-8")
+    with sqlite3.connect(source / "dramatear.db") as db:
+        db.execute("CREATE TABLE marker (id INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO marker VALUES (1)")
+    (bootstrap / "data-location.json").write_text(
+        json.dumps({"active_path": str(source), "pending_path": None, "error": None}),
+        encoding="utf-8",
+    )
+    (bootstrap / "data-location-choice.txt").write_text(str(target), encoding="utf-16")
+
+    state = storage_state(bootstrap)
+    assert state["active_path"] == str(source)
+    assert state["pending_path"] == str(target)
+    active, locks = migrate_pending_storage(bootstrap, lock_data_directory)
+    try:
+        assert active == target
+        assert (source / "sentinel.txt").read_text(encoding="utf-8") == "preserved"
+        assert (target / "sentinel.txt").read_text(encoding="utf-8") == "preserved"
+        assert storage_state(bootstrap)["active_path"] == str(target)
+        assert not (bootstrap / "data-location-choice.txt").exists()
+    finally:
+        for lock in locks:
+            os.close(lock)
+
+
+def test_installer_choice_on_fresh_install_uses_bootstrap_as_migration_source(
+    tmp_path: Path,
+):
+    bootstrap = tmp_path / "bootstrap"
+    target = tmp_path / "用户数据"
+    bootstrap.mkdir()
+    target.mkdir()
+    (bootstrap / "existing.txt").write_text("preserved", encoding="utf-8")
+    (bootstrap / "data-location-choice.txt").write_text(str(target), encoding="utf-16")
+
+    state = storage_state(bootstrap)
+    assert state["active_path"] == str(bootstrap)
+    assert state["pending_path"] == str(target)
+
+
+def test_installer_choice_migrates_from_existing_custom_active_directory(
+    tmp_path: Path,
+) -> None:
+    bootstrap = tmp_path / "bootstrap"
+    source = tmp_path / "现有数据"
+    target = tmp_path / "新数据"
+    bootstrap.mkdir()
+    source.mkdir()
+    target.mkdir()
+    marker = source / "sentinel.txt"
+    marker.write_text("keep me", encoding="utf-8")
+    with sqlite3.connect(source / "dramatear.db") as db:
+        db.execute("CREATE TABLE marker (id INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO marker VALUES (1)")
+    (bootstrap / "data-location.json").write_text(
+        json.dumps({"active_path": str(source), "pending_path": None, "error": None}),
+        encoding="utf-8",
+    )
+    (bootstrap / "data-location-choice.txt").write_text(
+        str(target), encoding="utf-16"
+    )
+
+    state = storage_state(bootstrap)
+    assert state["active_path"] == str(source)
+    assert state["pending_path"] == str(target)
+    active, locks = migrate_pending_storage(bootstrap, lock_data_directory)
+    try:
+        assert active == target
+        assert (target / "sentinel.txt").read_text(encoding="utf-8") == "keep me"
+        assert marker.read_text(encoding="utf-8") == "keep me"
+        assert not (bootstrap / "data-location-choice.txt").exists()
+        assert storage_state(bootstrap)["active_path"] == str(target)
+    finally:
+        for lock in locks:
+            os.close(lock)
+
+
+def test_installer_blank_choice_preserves_existing_active_location(tmp_path: Path):
+    bootstrap = tmp_path / "bootstrap"
+    active = tmp_path / "already-custom"
+    bootstrap.mkdir()
+    active.mkdir()
+    (bootstrap / "data-location.json").write_text(
+        json.dumps({"active_path": str(active), "pending_path": None, "error": None}),
+        encoding="utf-8",
+    )
+    assert storage_state(bootstrap) == {
+        "active_path": str(active), "pending_path": None, "error": None,
+    }
+
+
+def test_installer_first_run_choice_moves_bootstrap_data(tmp_path: Path):
+    bootstrap = tmp_path / "bootstrap"
+    target = tmp_path / "new-user-data"
+    bootstrap.mkdir()
+    target.mkdir()
+    (bootstrap / "sample.txt").write_text("sample", encoding="utf-8")
+    (bootstrap / "data-location-choice.txt").write_text(
+        str(target), encoding="utf-16"
+    )
+
+    state = storage_state(bootstrap)
+    assert state["active_path"] == str(bootstrap)
+    assert state["pending_path"] == str(target)
+    active, locks = migrate_pending_storage(bootstrap, lock_data_directory)
+    try:
+        assert active == target
+        assert (target / "sample.txt").read_text(encoding="utf-8") == "sample"
+        assert storage_state(bootstrap)["active_path"] == str(target)
+    finally:
+        for lock in locks:
+            os.close(lock)

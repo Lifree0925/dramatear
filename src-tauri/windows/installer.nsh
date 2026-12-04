@@ -20,21 +20,15 @@ Function DTDataDirectoryPageCreate
   ${If} $0 == error
     Abort
   ${EndIf}
-  IfFileExists "$APPDATA\com.dramatear.desktop\data-location.json" dtDataDirectoryAlreadySet
   ${NSD_CreateLabel} 0 0 100% 22u "数据位置 / Data location"
   Pop $0
-  ${NSD_CreateLabel} 0 25u 100% 25u "视频、任务和报告将保存在此文件夹。可在设置中迁移。"
+  ${NSD_CreateLabel} 0 25u 100% 25u "留空保留现有目录；选择新空文件夹将迁移全部数据。"
   Pop $0
-  ${NSD_CreateText} 0 52u 77% 13u "$APPDATA\com.dramatear.desktop"
+  ${NSD_CreateText} 0 52u 77% 13u ""
   Pop $DTDataDirectoryInput
   ${NSD_CreateButton} 79% 52u 21% 14u "浏览… / Browse"
   Pop $DTDataDirectoryBrowse
   ${NSD_OnClick} $DTDataDirectoryBrowse DTDataDirectoryBrowseClick
-  nsDialogs::Show
-  Return
-dtDataDirectoryAlreadySet:
-  ${NSD_CreateLabel} 0 0 100% 30u "数据目录已设置。要更改位置，请在应用的设置中操作。"
-  Pop $0
   nsDialogs::Show
 FunctionEnd
 
@@ -49,19 +43,18 @@ dtDataDirectoryBrowseDone:
 FunctionEnd
 
 Function DTDataDirectoryPageLeave
-  IfFileExists "$APPDATA\com.dramatear.desktop\data-location.json" dtDataDirectoryUnchanged
   ${NSD_GetText} $DTDataDirectoryInput $DTDataDirectory
   ${If} $DTDataDirectory == ""
-    MessageBox MB_ICONEXCLAMATION|MB_OK "请选择数据保存目录 / Choose a data folder."
-    Abort
+    Goto dtDataDirectoryClearChoice
   ${EndIf}
   GetFullPathName $DTDataDirectory "$DTDataDirectory"
   ${StrRep} $DTDataDirectory $DTDataDirectory "$\\" "/"
   ${StrRep} $0 $APPDATA "$\\" "/"
   StrCpy $1 "$0/com.dramatear.desktop"
-  GetFullPathName $1 "$1"
-  ${StrRep} $1 $1 "$\\" "/"
-  StrCmp /I $DTDataDirectory $1 dtDataDirectoryUnchanged
+  IfFileExists "$APPDATA\com.dramatear.desktop\data-location.json" dtExistingDataPathChoice dtFirstDataPathChoice
+dtFirstDataPathChoice:
+  StrCmp /I $DTDataDirectory $1 dtDataDirectoryClearChoice
+dtExistingDataPathChoice:
 
   FindFirst $R0 $R1 "$DTDataDirectory\*.*"
   IfErrors dtDataDirectoryEmpty
@@ -83,11 +76,14 @@ dtDataDirectoryClose:
 dtDataDirectoryEmpty:
 
   CreateDirectory "$APPDATA\com.dramatear.desktop"
-  FileOpen $0 "$APPDATA\com.dramatear.desktop\data-location.json.tmp" w
-  FileWriteUTF16LE /BOM $0 "{$\"active_path$\":$\"$1$\",$\"pending_path$\":$\"$DTDataDirectory$\",$\"error$\":null}"
+  FileOpen $0 "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp" w
+  FileWriteUTF16LE /BOM $0 "$DTDataDirectory"
   FileClose $0
-  Rename "$APPDATA\com.dramatear.desktop\data-location.json.tmp" "$APPDATA\com.dramatear.desktop\data-location.json"
+  Rename "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp" "$APPDATA\com.dramatear.desktop\data-location-choice.txt"
 
+dtDataDirectoryClearChoice:
+  Delete "$APPDATA\com.dramatear.desktop\data-location-choice.txt"
+  Delete "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp"
 dtDataDirectoryUnchanged:
 FunctionEnd
 

@@ -7,6 +7,7 @@ import logging
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import time
 import webbrowser
@@ -34,6 +35,34 @@ def _read_browser() -> str:
     except OSError:
         return "system"
     return browser if browser in {"system", "chrome", "edge", "firefox"} else "system"
+
+
+def _windows_system_proxy() -> str | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+
+        key = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        )
+        enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+        server, _ = winreg.QueryValueEx(key, "ProxyServer")
+        winreg.CloseKey(key)
+    except OSError:
+        return None
+    if not enabled:
+        return None
+    choices = {}
+    for entry in str(server).split(";"):
+        if "=" in entry:
+            scheme, address = entry.split("=", 1)
+            choices[scheme.lower()] = address
+    selected = choices.get("https") or choices.get("http") or str(server).strip()
+    if not selected:
+        return None
+    return selected if "://" in selected else f"http://{selected}"
 
 
 def _browser_user_data(browser: str) -> Path:
@@ -167,31 +196,13 @@ def _ensure_browser_available(browser: str) -> None:
 
 
 def collection_proxy() -> str | None:
+    system_proxy = _windows_system_proxy()
+    if system_proxy:
+        return system_proxy
     for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"):
         value = os.environ.get(name, "").strip()
         if value:
             return value if "://" in value else f"http://{value}"
-    if sys.platform == "win32":
-        try:
-            import winreg
-
-            key = winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-            )
-            enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
-            server, _ = winreg.QueryValueEx(key, "ProxyServer")
-            winreg.CloseKey(key)
-            if enabled:
-                choices = {}
-                for entry in str(server).split(";"):
-                    if "=" in entry:
-                        scheme, address = entry.split("=", 1)
-                        choices[scheme.lower()] = address
-                selected = choices.get("https") or choices.get("http") or str(server)
-                return selected if "://" in selected else f"http://{selected}"
-        except OSError:
-            pass
     try:
         with socket.create_connection(("127.0.0.1", 7897), timeout=0.2):
             return "http://127.0.0.1:7897"
@@ -308,6 +319,27 @@ def launch_collection_browser(playwright: Any) -> tuple[Any, Any]:
             options["proxy"] = {"server": proxy}
         instance = playwright.chromium.launch(**options)
     try:
+        version = str(instance.version)
+        if browser == "firefox":
+            platform = {
+                "win32": "Windows NT 10.0; Win64; x64",
+                "darwin": "Macintosh; Intel Mac OS X 10.15",
+            }.get(sys.platform, "X11; Linux x86_64")
+            user_agent = (
+                f"Mozilla/5.0 ({platform}; rv:{version}) "
+                f"Gecko/20100101 Firefox/{version}"
+            )
+        else:
+            platform = {
+                "win32": "Windows NT 10.0; Win64; x64",
+                "darwin": "Macintosh; Intel Mac OS X 10_15_7",
+            }.get(sys.platform, "X11; Linux x86_64")
+            user_agent = (
+                f"Mozilla/5.0 ({platform}) AppleWebKit/537.36 "
+                f"(KHTML, like Gecko) Chrome/{version} Safari/537.36"
+            )
+            if browser == "edge":
+                user_agent += f" Edg/{version}"
         context = instance.new_context(
             user_agent=user_agent,
             locale="en-US",
@@ -342,12 +374,17 @@ def check_tiktok_login(context: Any, page: Any | None = None) -> None:
 def classify_browser_error(exc: Exception) -> str:
     message = str(exc).lower()
     if any(token in message for token in (
+        "err_proxy_connection_failed",
+        "err_tunnel_connection_failed",
+        "proxy authentication required",
+        "err_proxy_auth_unsupported",
+    )):
+        return "代理连接失败，请检查 Clash Verge 是否运行并开启系统代理后重试"
+    if any(token in message for token in (
         "err_internet_disconnected",
         "err_name_not_resolved",
         "err_connection_timed_out",
         "err_connection_reset",
-        "err_tunnel_connection_failed",
-        "err_proxy_connection_failed",
         "net::err_timed_out",
         "timeout",
         "timed out",

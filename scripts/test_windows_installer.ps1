@@ -40,6 +40,21 @@ function Stop-TestProcessTree {
   }
 }
 
+function Find-InstallerDataPage {
+  param([System.Diagnostics.Process]$Process)
+  $Process.Refresh()
+  if ($Process.HasExited -or $Process.MainWindowHandle -eq [IntPtr]::Zero) { return $null }
+  $window = [System.Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
+  if (-not $window) { return $null }
+  $condition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::NameProperty,
+    "数据位置 / Data location"
+  )
+  $label = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+  if ($label) { return $window }
+  return $null
+}
+
 $appProcess = $null
 $oldDataDir = $env:DT_DATA_DIR
 try {
@@ -82,7 +97,116 @@ try {
   }
   Remove-Item -LiteralPath $selfCheckLog -Force -ErrorAction SilentlyContinue
 
-  # 3) 静默安装，捕获真实退出码；0x2 必须暴露出来而不是被忽略。
+  # 3) 即使已有数据指针，覆盖安装仍必须显示数据位置页并保存新选择。
+  Add-Type -AssemblyName UIAutomationClient
+  Add-Type -AssemblyName UIAutomationTypes
+  $bootstrapDir = Join-Path $env:APPDATA "com.dramatear.desktop"
+  $choiceFile = Join-Path $bootstrapDir "data-location-choice.txt"
+  $pointerFile = Join-Path $bootstrapDir "data-location.json"
+  $hadChoiceFile = Test-Path $choiceFile
+  $oldChoiceBytes = if ($hadChoiceFile) { [System.IO.File]::ReadAllBytes($choiceFile) } else { $null }
+  $hadPointerFile = Test-Path $pointerFile
+  $oldPointerBytes = if ($hadPointerFile) { [System.IO.File]::ReadAllBytes($pointerFile) } else { $null }
+  New-Item -ItemType Directory -Force -Path $bootstrapDir, $dataDir | Out-Null
+  $existingPointer = @{
+    active_path = $dataDir
+    pending_path = $null
+    error = $null
+  } | ConvertTo-Json -Compress
+  [System.IO.File]::WriteAllText(
+    $pointerFile,
+    $existingPointer,
+    [System.Text.UTF8Encoding]::new($false)
+  )
+  $selectedDataDir = Join-Path $workDir "interactive-selected-data"
+  $interactiveProcess = Start-Process -FilePath $installerPath -PassThru
+  try {
+    $deadline = [DateTime]::UtcNow.AddSeconds(180)
+    $page = $null
+    while ([DateTime]::UtcNow -lt $deadline -and -not $page) {
+      $interactiveProcess.Refresh()
+      if ($interactiveProcess.HasExited) { throw "安装程序在显示数据位置页之前退出" }
+      $page = Find-InstallerDataPage $interactiveProcess
+      if (-not $page) {
+        $windowHandle = if ($interactiveProcess.MainWindowHandle -ne [IntPtr]::Zero) {
+          [System.Windows.Automation.AutomationElement]::FromHandle($interactiveProcess.MainWindowHandle)
+        } else { $null }
+        if ($windowHandle) {
+          $controls = $windowHandle.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition
+          )
+          foreach ($control in $controls) {
+            if ($control.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+                $control.Current.IsEnabled -and $control.Current.Name -match "Next|下一步|Install|安装") {
+              $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+              break
+            }
+          }
+        }
+        Start-Sleep -Milliseconds 300
+      }
+    }
+    if (-not $page) {
+      throw "安装程序 180 秒内没有显示数据位置选择页"
+    }
+    $allControls = $page.FindAll(
+      [System.Windows.Automation.TreeScope]::Descendants,
+      [System.Windows.Automation.Condition]::TrueCondition
+    )
+    $dataInput = $null
+    foreach ($control in $allControls) {
+      if ($control.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit) {
+        $dataInput = $control
+        break
+      }
+    }
+    if (-not $dataInput) { throw "数据位置页缺少可编辑路径输入框" }
+    $valuePattern = $dataInput.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $valuePattern.SetValue($selectedDataDir)
+    $nextButton = $null
+    foreach ($control in $allControls) {
+      if ($control.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+          $control.Current.IsEnabled -and $control.Current.Name -match "Next|下一步") {
+        $nextButton = $control
+        break
+      }
+    }
+    if (-not $nextButton) { throw "数据位置页缺少下一步按钮" }
+    $nextButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $choiceDeadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ([DateTime]::UtcNow -lt $choiceDeadline -and -not (Test-Path $choiceFile)) {
+      Start-Sleep -Milliseconds 100
+    }
+    if (-not (Test-Path $choiceFile)) { throw "安装器没有保存数据目录选择" }
+    $savedChoice = [System.IO.File]::ReadAllText($choiceFile, [System.Text.Encoding]::Unicode).Trim()
+    if ([System.IO.Path]::GetFullPath($savedChoice) -ne [System.IO.Path]::GetFullPath($selectedDataDir)) {
+      throw "安装器保存的数据目录不一致：$savedChoice"
+    }
+    Write-Host "交互安装数据位置选择通过"
+  } finally {
+    Stop-TestProcessTree $interactiveProcess
+    $interactiveProcess.WaitForExit(10000)
+    $interactiveUninstaller = Join-Path $installDir "uninstall.exe"
+    if (Test-Path $interactiveUninstaller) {
+      Start-Process -FilePath $interactiveUninstaller -ArgumentList "/S" -Wait | Out-Null
+    }
+    if ($hadChoiceFile) {
+      [System.IO.File]::WriteAllBytes($choiceFile, $oldChoiceBytes)
+    } else {
+      Remove-Item -LiteralPath $choiceFile -Force -ErrorAction SilentlyContinue
+    }
+    if ($hadPointerFile) {
+      [System.IO.File]::WriteAllBytes($pointerFile, $oldPointerBytes)
+    } else {
+      Remove-Item -LiteralPath $pointerFile -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path $installDir) {
+      Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+
+  # 4) 静默安装，捕获真实退出码；0x2 必须暴露出来而不是被忽略。
   $psi = [System.Diagnostics.ProcessStartInfo]::new()
   $psi.FileName = $installerPath
   $psi.Arguments = "/S"

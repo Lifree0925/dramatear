@@ -139,9 +139,13 @@ export default function App() {
           ))}
         </nav>
 
-        {!collapsed && (
-          <div className="px-5 py-4 text-[11px] text-(--color-muted)">v{APP_VERSION}</div>
-        )}
+        <div
+          className={`mt-auto shrink-0 py-4 text-[11px] text-(--color-muted) ${
+            collapsed ? "text-center" : "px-5"
+          }`}
+        >
+          v{APP_VERSION}
+        </div>
       </aside>
 
       <main className="min-w-0 flex-1 overflow-hidden">
