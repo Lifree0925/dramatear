@@ -127,8 +127,8 @@ dtDataDirectoryEmpty:
   ; FileClose 成功会清掉 FileWrite 的错误标志，磁盘满等写入失败只剩空文件，
   ; 用文件大小兜底检测，避免把空选择当成功传给后端。
   ; NSIS 没有内置 FileSize 命令，FileFunc.nsh 的 GetSize 宏输出 KB 值，空文件为 0。
-  ${GetSize} "$INSTDIR\data-location-choice.txt.tmp" $1
-  StrCmp $1 "0" dtDataDirectoryWriteFailed
+  ${GetSize} "$INSTDIR\data-location-choice.txt.tmp" "" $0 $1 $2
+  StrCmp $0 "0" dtDataDirectoryWriteFailed
   IfErrors dtDataDirectoryWriteFailed
   Rename "$INSTDIR\data-location-choice.txt.tmp" "$INSTDIR\data-location-choice.txt"
   IfErrors dtDataDirectoryWriteFailed
@@ -138,8 +138,8 @@ dtDataDirectoryEmpty:
   IfErrors dtDataDirectoryWriteFailed
   FileWriteUTF16LE /BOM $0 "$DTDataDirectory"
   FileClose $0
-  ${GetSize} "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp" $1
-  StrCmp $1 "0" dtDataDirectoryWriteFailed
+  ${GetSize} "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp" "" $0 $1 $2
+  StrCmp $0 "0" dtDataDirectoryWriteFailed
   IfErrors dtDataDirectoryWriteFailed
   Rename "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp" "$APPDATA\com.dramatear.desktop\data-location-choice.txt"
   IfErrors dtDataDirectoryWriteFailed
