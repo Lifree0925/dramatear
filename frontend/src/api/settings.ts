@@ -7,6 +7,8 @@ export interface EndpointSettings {
   base_url: string;
   model_name: string;
   has_api_key: boolean;
+  /** 层覆盖引用模型服务库时非空；旧三件套形态为 null */
+  service_id: number | null;
 }
 
 export interface ModelSettings {
@@ -21,6 +23,8 @@ export interface EndpointPayload {
   base_url: string;
   api_key: string;
   model_name: string;
+  /** 非空表示该层引用模型服务库，后端会忽略其余三件套字段 */
+  service_id?: number;
 }
 
 export interface ModelSettingsPayload {

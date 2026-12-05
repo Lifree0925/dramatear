@@ -22,70 +22,83 @@ export function ShowListCard({
   show,
   to,
   actions,
+  onOpen,
 }: {
   show: ShowListItem;
   to: string;
   actions?: ReactNode;
+  /** 提供时拦截点击就地打开浮层，to 仅保留为深链兜底 */
+  onOpen?: () => void;
 }) {
   const hasTags =
     show.partial || show.hook_categories.length > 0 || show.engines.length > 0;
 
+  const content = (
+    <Card className="group min-h-0 justify-center gap-0 p-0 transition-colors hover:bg-(--color-panel)/60 hover:ring-(--color-border-strong)">
+      <div className="flex items-center gap-3 p-4 sm:gap-4">
+        <div className="min-w-0 flex-1">
+          <h3 className="truncate text-[15px] font-medium tracking-[-0.01em]">
+            {show.title}
+          </h3>
+          {hasTags && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {show.partial && <Tag tone="warning">单集样本</Tag>}
+              {show.hook_categories.map((category) => (
+                <Tag key={`hook-${category}`} tone="info">
+                  {category}
+                </Tag>
+              ))}
+              {show.engines.map((engine) => (
+                <Tag key={`engine-${engine}`} tone="accent">
+                  {engine}
+                </Tag>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="hidden text-right text-[11px] text-(--color-muted) sm:block">
+            {show.account && <div className="max-w-32 truncate">{show.account}</div>}
+            <div className="whitespace-nowrap tabular-nums">
+              {formatDateTime(show.created_at)}
+            </div>
+          </div>
+          {actions && (
+            // 操作区在整卡点击区内，拦截冒泡避免触发详情
+            <div
+              className="shrink-0"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+              }}
+            >
+              {actions}
+            </div>
+          )}
+          {!actions && (
+            <ChevronRight
+              size={16}
+              aria-hidden="true"
+              className="text-(--color-muted) transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-(--color-text)"
+            />
+          )}
+        </div>
+      </div>
+    </Card>
+  );
+
   return (
     <Link
       to={to}
+      aria-haspopup={onOpen !== undefined ? "dialog" : undefined}
+      onClick={(event) => {
+        if (onOpen === undefined) return;
+        event.preventDefault();
+        onOpen();
+      }}
       className="block rounded-xl focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
     >
-      <Card className="group min-h-0 justify-center gap-0 p-0 transition-colors hover:bg-(--color-panel)/60 hover:ring-(--color-border-strong)">
-        <div className="flex items-center gap-3 p-4 sm:gap-4">
-          <div className="min-w-0 flex-1">
-            <h3 className="truncate text-[15px] font-medium tracking-[-0.01em]">
-              {show.title}
-            </h3>
-            {hasTags && (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                {show.partial && <Tag tone="warning">单集样本</Tag>}
-                {show.hook_categories.map((category) => (
-                  <Tag key={`hook-${category}`} tone="info">
-                    {category}
-                  </Tag>
-                ))}
-                {show.engines.map((engine) => (
-                  <Tag key={`engine-${engine}`} tone="accent">
-                    {engine}
-                  </Tag>
-                ))}
-              </div>
-            )}
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <div className="hidden text-right text-[11px] text-(--color-muted) sm:block">
-              {show.account && <div className="max-w-32 truncate">{show.account}</div>}
-              <div className="whitespace-nowrap tabular-nums">
-                {formatDateTime(show.created_at)}
-              </div>
-            </div>
-            {actions && (
-              // 操作区在整卡 Link 内，拦截点击避免触发详情跳转
-              <div
-                className="shrink-0"
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                }}
-              >
-                {actions}
-              </div>
-            )}
-            {!actions && (
-              <ChevronRight
-                size={16}
-                aria-hidden="true"
-                className="text-(--color-muted) transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-(--color-text)"
-              />
-            )}
-          </div>
-        </div>
-      </Card>
+      {content}
     </Link>
   );
 }

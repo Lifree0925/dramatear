@@ -16,6 +16,9 @@ export interface Video {
   duration_s: number | null;
   error: string | null;
   created_at: string;
+  /** 所属项目与集号；未加入项目时为空，爆款库据此分组与排序 */
+  project_id?: number | null;
+  ep_no?: number | null;
 }
 
 export interface ImportResult {

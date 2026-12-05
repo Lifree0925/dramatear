@@ -20,7 +20,7 @@ from app.api import analyze as analyze_api
 from app.core.config import settings
 from app.core.database import get_db
 from app.pipeline.p2_analyze import analyze as analyze_mod
-from app.pipeline.p2_analyze import l1_scene, l2_episode, prompts
+from app.pipeline.p2_analyze import l1_scene, l2_episode, l34_show, prompts
 from app.pipeline.p2_analyze._llm import CardValidationError, chat_card
 from app.pipeline.p2_analyze.provider import ConfigurationError, ProviderError
 from app.pipeline.p2_analyze.schemas import (
@@ -511,6 +511,60 @@ def test_chat_card_does_not_retry_transport_provider_error() -> None:
     assert len(client.calls) == 1
 
 
+def test_chat_card_attaches_raw_output_to_validation_error() -> None:
+    raw = '{"scene_id": "bad"}'
+    client = _ExceptionClient(
+        [
+            ProviderError(
+                "模型返回内容不符合 SceneCard 结构", raw_content=raw
+            )
+            for _ in range(3)
+        ]
+    )
+
+    with pytest.raises(CardValidationError) as excinfo:
+        chat_card(client, [{"role": "user", "content": "观察场景"}], SceneCard)
+
+    assert excinfo.value.raw_output == raw
+
+
+def test_chat_card_auto_repair_reuses_raw_output() -> None:
+    raw = '{"scene_id": "bad"}'
+    client = _ExceptionClient(
+        [ProviderError("模型返回内容不符合 SceneCard 结构", raw_content=raw) for _ in range(3)]
+        + [make_scene_card()]
+    )
+
+    card = chat_card(
+        client,
+        [{"role": "user", "content": "观察场景"}],
+        SceneCard,
+        auto_repair=True,
+    )
+
+    assert isinstance(card, SceneCard)
+    assert len(client.calls) == 4
+    assert "上一次输出如下" in client.calls[3][-1]["content"]
+    assert raw in client.calls[3][-1]["content"]
+
+
+def test_run_l3_enables_auto_repair() -> None:
+    raw = "{}"
+    client = _ExceptionClient(
+        [ProviderError("模型返回内容不符合 ArcCard 结构", raw_content=raw) for _ in range(3)]
+        + [make_arc_card()]
+    )
+
+    card = l34_show.run_l3(
+        [make_episode_card().model_dump(mode="json")],
+        client=client,
+    )
+
+    assert isinstance(card, ArcCard)
+    assert len(client.calls) == 4
+    assert "上一次输出如下" in client.calls[3][-1]["content"]
+
+
 # ---------- 编排落盘 ----------
 
 
@@ -686,3 +740,42 @@ def test_analyze_endpoint_missing_model_config_returns_409(monkeypatch) -> None:
     response = client.post("/api/videos/7/analyze")
     assert response.status_code == 409
     assert response.json()["detail"] == "请先在设置页配置模型服务"
+
+
+def test_arc_card_repairs_common_structural_drift() -> None:
+    """快速模型常见漂移：外壳包裹、单对象列表、字符串污染列表字段。"""
+    from app.pipeline.p2_analyze.schemas import ArcCard
+
+    # 外壳 + null 字段 + 单对象
+    repaired = ArcCard.model_validate(
+        {
+            "arc_card": {
+                "debts": None,
+                "info_gaps": None,
+                "villain_escalations": {
+                    "content": "反派施压",
+                    "ep": 1,
+                    "t": 12.5,
+                },
+                "victory_rhythm": None,
+                "partial": True,
+            }
+        }
+    )
+    assert repaired.debts == []
+    assert repaired.info_gaps == []
+    assert len(repaired.villain_escalations) == 1
+    assert repaired.villain_escalations[0].content == "反派施压"
+    assert repaired.partial is True
+
+    # 字符串污染的列表字段被丢弃，不拖垮整卡
+    polluted = ArcCard.model_validate(
+        {
+            "debts": "无法结构化的长文本",
+            "info_gaps": [],
+            "villain_escalations": [],
+            "victory_rhythm": [],
+            "partial": False,
+        }
+    )
+    assert polluted.debts == []

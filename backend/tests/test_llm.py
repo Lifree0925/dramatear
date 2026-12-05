@@ -30,6 +30,8 @@ from app.llm import (
     resolve_layer,
 )
 from app.models.settings import ModelSettings
+from app.pipeline.p2_analyze._llm import CardValidationError, chat_card
+from app.pipeline.p2_analyze.repair import repair_card
 
 
 class DemoModel(BaseModel):
@@ -56,11 +58,12 @@ class _FakeResponse:
 @pytest.fixture
 def http_mock(monkeypatch: pytest.MonkeyPatch) -> dict:
     """替换 httpx.Client：按队列依次返回响应或抛异常，并记录每次请求。"""
-    state: dict = {"queue": [], "calls": []}
+    state: dict = {"queue": [], "calls": [], "timeouts": []}
 
     class FakeClient:
         def __init__(self, timeout: float | None = None):
             self.timeout = timeout
+            state["timeouts"].append(timeout)
 
         def __enter__(self) -> "FakeClient":
             return self
@@ -314,10 +317,35 @@ def test_chat_json_success_payload_and_url(http_mock: dict, sleeps: list) -> Non
     assert call["url"] == "https://x.example/v1/chat/completions"
     assert call["json"]["model"] == "GLM-5.3-Flash"
     assert call["json"]["temperature"] == 0.3
-    assert call["json"]["response_format"] == {"type": "json_object"}
+    assert call["json"]["response_format"]["type"] == "json_schema"
+    assert call["json"]["response_format"]["json_schema"]["name"] == "DemoModel"
+    assert call["json"]["response_format"]["json_schema"]["schema"]["properties"]["title"]
     assert "DemoModel" in call["json"]["messages"][0]["content"]
     assert call["headers"]["Authorization"] == "Bearer sk-test-secret"
     assert sleeps == []
+
+
+def test_chat_json_thinking_enabled_sends_request_field(
+    http_mock: dict, sleeps: list
+) -> None:
+    http_mock["queue"].append(_valid_response())
+
+    LLMClient(_cfg()).chat_json(
+        [{"role": "user", "content": "hi"}], DemoModel, thinking=True
+    )
+
+    assert http_mock["calls"][0]["json"]["thinking"] == {"type": "enabled"}
+
+
+def test_chat_json_thinking_disabled_omits_request_field(
+    http_mock: dict, sleeps: list
+) -> None:
+    http_mock["queue"].append(_valid_response())
+
+    LLMClient(_cfg()).chat_json([{"role": "user", "content": "hi"}], DemoModel)
+
+    # 默认路径请求体保持原样，避免不支持 thinking 的服务商多收字段
+    assert "thinking" not in http_mock["calls"][0]["json"]
 
 
 def test_chat_json_appends_schema_instruction_to_existing_system(
@@ -422,6 +450,8 @@ def test_chat_json_timeout_exhausted_raises_provider_error(http_mock: dict, slee
 
 
 def test_chat_json_client_error_does_not_retry(http_mock: dict, sleeps: list) -> None:
+    # 400 会先降级 json_object 重发一次；降级后仍 400 才抛错，且不进入退避重试
+    http_mock["queue"].append(_FakeResponse(status_code=400, text="bad request"))
     http_mock["queue"].append(_FakeResponse(status_code=400, text="bad request"))
 
     with pytest.raises(ProviderError) as excinfo:
@@ -430,7 +460,9 @@ def test_chat_json_client_error_does_not_retry(http_mock: dict, sleeps: list) ->
         )
 
     assert excinfo.value.status_code == 400
-    assert len(http_mock["calls"]) == 1
+    assert len(http_mock["calls"]) == 2
+    # 第二次请求已降级为 json_object
+    assert http_mock["calls"][1]["json"]["response_format"] == {"type": "json_object"}
     assert sleeps == []
 
 
@@ -481,6 +513,8 @@ def test_chat_json_invalid_content_raises_provider_error(
     # 上游 HTTP 成功但内容不合格，没有可用的上游状态码
     assert excinfo.value.status_code is None
     assert "DemoModel" in str(excinfo.value)
+    # 原始文本要随异常带出，修复专家才能回灌
+    assert excinfo.value.raw_content == content
     # schema 解析失败不重试
     assert len(http_mock["calls"]) == 1
     assert sleeps == []
@@ -514,3 +548,120 @@ def test_chat_json_requires_api_key(http_mock: dict, sleeps: list) -> None:
     assert "API Key" in str(excinfo.value)
     assert http_mock["calls"] == []
     assert sleeps == []
+
+
+# ---------- 修复专家 ----------
+
+
+def _invalid_response(content: str = '{"title": "第一集"}') -> _FakeResponse:
+    return _FakeResponse(payload=_chat_payload(content))
+
+
+def test_repair_card_feeds_back_raw_output_with_thinking(
+    http_mock: dict, sleeps: list
+) -> None:
+    http_mock["queue"].extend([_invalid_response(), _valid_response()])
+    messages = [{"role": "user", "content": "拆解这段剧情"}]
+    error = ProviderError("模型返回内容不符合 DemoModel 结构：score 缺失")
+
+    card = repair_card(
+        LLMClient(_cfg()),
+        messages,
+        DemoModel,
+        error,
+        '{"title": "第一集"}',
+        context="L3 弧卡",
+    )
+
+    assert card == DemoModel(title="第一集", score=9.5)
+    assert len(http_mock["calls"]) == 2
+    first = http_mock["calls"][0]["json"]
+    assert first["thinking"] == {"type": "enabled"}
+    assert first["max_tokens"] == 32768
+    assert http_mock["timeouts"][0] == 600.0
+    prompt = first["messages"][-1]["content"]
+    assert '{"title": "第一集"}' in prompt
+    assert "score 缺失" in prompt
+    assert "DemoModel" in prompt
+    assert "逐字段对照 schema" in prompt
+    # 第二次重灌带上第一次修复失败的输出，而不是一直用最初那份
+    second = http_mock["calls"][1]["json"]
+    assert second["thinking"] == {"type": "enabled"}
+    assert '{"title": "第一集"}' in second["messages"][-1]["content"]
+
+
+def test_repair_card_raises_after_two_failed_attempts(
+    http_mock: dict, sleeps: list
+) -> None:
+    http_mock["queue"].extend(
+        [_invalid_response('{"title": "第一集"}'), _invalid_response('{"score": 3}')]
+    )
+
+    with pytest.raises(CardValidationError) as excinfo:
+        repair_card(
+            LLMClient(_cfg()),
+            [{"role": "user", "content": "hi"}],
+            DemoModel,
+            "初始校验错误",
+            "旧输出",
+        )
+
+    assert "修复专家" in str(excinfo.value)
+    # 报告最后一次修复尝试的原始输出
+    assert excinfo.value.raw_output == '{"score": 3}'
+    assert len(http_mock["calls"]) == 2
+
+
+def test_chat_card_passes_thinking_to_client(http_mock: dict, sleeps: list) -> None:
+    http_mock["queue"].append(_valid_response())
+
+    chat_card(
+        LLMClient(_cfg()),
+        [{"role": "user", "content": "hi"}],
+        DemoModel,
+        thinking=True,
+    )
+
+    assert http_mock["calls"][0]["json"]["thinking"] == {"type": "enabled"}
+
+
+def test_chat_card_auto_repair_recovers_from_schema_failures(
+    http_mock: dict, sleeps: list
+) -> None:
+    # 正常路径 3 次均失败，第 4 次为修复专家的重生成
+    http_mock["queue"].extend(
+        [_invalid_response(), _invalid_response(), _invalid_response(), _valid_response()]
+    )
+
+    card = chat_card(
+        LLMClient(_cfg()),
+        [{"role": "user", "content": "hi"}],
+        DemoModel,
+        auto_repair=True,
+    )
+
+    assert card == DemoModel(title="第一集", score=9.5)
+    assert len(http_mock["calls"]) == 4
+    repair_call = http_mock["calls"][3]["json"]
+    assert repair_call["thinking"] == {"type": "enabled"}
+    prompt = repair_call["messages"][-1]["content"]
+    assert "上一次输出如下" in prompt
+    assert '{"title": "第一集"}' in prompt
+
+
+def test_chat_card_auto_repair_failure_raises_original_error(
+    http_mock: dict, sleeps: list
+) -> None:
+    # 3 次正常调用 + 2 次修复尝试全部失败
+    http_mock["queue"].extend([_invalid_response() for _ in range(5)])
+
+    with pytest.raises(CardValidationError) as excinfo:
+        chat_card(
+            LLMClient(_cfg()),
+            [{"role": "user", "content": "hi"}],
+            DemoModel,
+            auto_repair=True,
+        )
+
+    assert len(http_mock["calls"]) == 5
+    assert excinfo.value.raw_output == '{"title": "第一集"}'

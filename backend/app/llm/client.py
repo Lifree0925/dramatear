@@ -90,7 +90,13 @@ def _parse_content(response: httpx.Response, schema: type[BaseModel]) -> BaseMod
     try:
         return schema.model_validate_json(content)
     except ValidationError as exc:
-        raise ProviderError(f"模型返回内容不符合 {schema.__name__} 结构") from exc
+        # 带上前几条字段错误，任务错误区能直接看到哪个字段漂移
+        details = exc.errors(include_url=False)[:3]
+        raise ProviderError(
+            f"模型返回内容不符合 {schema.__name__} 结构：{details}",
+            # 修复专家需要原始文本做定点重生成；错误详情只够定位字段
+            raw_content=content,
+        ) from exc
 
 
 def _sleep_before_retry(attempt: int) -> None:
@@ -129,6 +135,9 @@ class LLMClient:
         # GLM-5.3-flash 长输入（多帧场景卡/集卡序列）响应波动大，实测可达 2 分钟+；
         # 120s 过紧会导致两层重试双双超时，任务白跑一轮
         timeout: float = 300.0,
+        # 修复专家重生成时开启思考，让模型先对照 schema 定位字段漂移再输出；
+        # 默认关闭，保持既有调用请求体不变
+        thinking: bool = False,
     ) -> BaseModel:
         base_url = normalize_base_url(self.cfg.base_url)
         api_key = self.cfg.api_key
@@ -145,12 +154,25 @@ class LLMClient:
             "model": model_name,
             "messages": _with_schema_instruction(messages, schema.__name__),
             "temperature": temperature,
-            "response_format": {"type": "json_object"},
+            # 优先下发完整 JSON Schema（GLM structured output 等支持方会严格
+            # 按结构输出，杜绝 evidence 等嵌套字段被模型自由发挥成字符串）；
+            # 不支持的服务商会拒绝该格式，捕获 400 后降级 json_object。
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema.__name__,
+                    "schema": schema.model_json_schema(),
+                },
+            },
             # thinking 类模型（如 GLM-5.3 系列）的推理过程也计入输出预算；
             # L3/L4 多集聚合输入长、输出长，16384 实测仍会被思考吃穿截断
             "max_tokens": 32768,
         }
+        if thinking:
+            # GLM 系列用该字段开启推理；不支持的服务商原本就忽略未知字段
+            payload["thinking"] = {"type": "enabled"}
         retries = max(0, max_retries)
+        schema_format_rejected = False
 
         with httpx.Client(timeout=timeout) as client:
             for attempt in range(retries + 1):
@@ -168,6 +190,12 @@ class LLMClient:
                     raise ProviderError("无法连接模型服务，请检查 Base URL 与网络") from exc
 
                 status = response.status_code
+                if status == 400 and not schema_format_rejected:
+                    # 服务商不支持 json_schema 响应格式：降级 json_object 重发。
+                    payload["response_format"] = {"type": "json_object"}
+                    schema_format_rejected = True
+                    retries += 1  # 降级重发不消耗重试配额
+                    continue
                 if status == 429 or status >= 500:
                     if attempt >= retries:
                         raise ProviderError(
@@ -186,3 +214,64 @@ class LLMClient:
 
         # 循环内所有分支都会 return/raise，此处仅满足类型检查。
         raise ProviderError("模型请求未产生有效响应")
+
+    def chat_ping(self, *, timeout: float = 20.0) -> str:
+        """最小化探活请求，返回上游实际模型名。
+
+        与 chat_json 不同：不注入 JSON schema、不重试、输出预算压到 4 token，
+        让设置页能快速判断 Key/地址/模型名是否可用，而不是等待正式调用超时。
+        """
+        base_url = normalize_base_url(self.cfg.base_url)
+        api_key = self.cfg.api_key
+        model_name = (self.cfg.model_name or "").strip()
+        if not base_url or not api_key or not model_name:
+            # 此处只报告缺失项，绝不回显 Key 内容。
+            raise ConfigurationError(
+                "模型配置不完整：请先在设置中填写 Base URL、API Key 和模型名"
+            )
+
+        payload: dict[str, Any] = {
+            "model": model_name,
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 4,
+        }
+        headers = {"Authorization": f"Bearer {api_key}"}
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                response = client.post(
+                    f"{base_url}/chat/completions", json=payload, headers=headers
+                )
+        except httpx.TimeoutException as exc:
+            raise ProviderError(
+                f"连接超时：模型服务未在 {int(timeout)} 秒内响应"
+            ) from exc
+        except (httpx.RequestError, httpx.InvalidURL) as exc:
+            # 连接失败通常来自 Base URL 配错或断网；探活不重试，直接让用户修配置。
+            raise ProviderError("无法连接模型服务，请检查 Base URL 与网络") from exc
+
+        if response.status_code >= 400:
+            raise ProviderError(
+                f"模型服务返回 HTTP {response.status_code}："
+                f"{_safe_body(response, api_key)}",
+                status_code=response.status_code,
+            )
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ProviderError(
+                "模型服务响应不是 JSON，无法确认连接是否可用",
+                status_code=response.status_code,
+            ) from exc
+        try:
+            data["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ProviderError(
+                "模型服务响应缺少 choices[0].message，可能不是兼容的 Chat 接口",
+                status_code=response.status_code,
+            ) from exc
+
+        actual_model = data.get("model")
+        if isinstance(actual_model, str) and actual_model.strip():
+            return actual_model
+        return model_name

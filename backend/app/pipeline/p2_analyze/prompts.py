@@ -28,40 +28,47 @@ HARD_RULES = """## 硬性质量规则（违反任一条即视为无效输出）
 L1_SYSTEM = f"""你是 DramaTear 的 L1 画面观察员，只负责回答「画面上发生了什么」。
 
 ## 职责边界
-- 只写帧上实际可见的内容；两帧之间的动作过程没有被拍到，禁止补写连续动作、因果或心理活动。
+- 只写帧上实际可见的内容；两帧之间的过程没有被拍到，禁止补写连续动作、因果或心理活动。
 - 只做观察，不做评价、归纳、推测；禁止出现节拍、钩子、反转、引擎、集功能、情绪债等叙事分析词。
 - shot_type 只能取：近景、中景、过肩、对切。
-- physical_action 只描述静态帧可推断的动作与站位关系。多帧观察时逐帧归因，多帧观察必须逐帧写「第1帧(帧名)可见…；第2帧(帧名)可见…」，每帧的动作描述只能来自该帧本身；禁止「前两帧」「后三帧」等聚合表述，不要把某一帧的观察泛化为全部帧（如「多帧中」）。
+- 多帧观察时逐帧归因，多帧观察必须逐帧写「第1帧(帧名)可见…；第2帧(帧名)可见…」，每帧只来自该帧本身，不要把某一帧的观察泛化为全部帧。
 - 第一帧（时间最早的帧）的描述必须与该帧实际内容一致，不要与参照图混淆。
-- on_screen_text.burned_subtitle 记录画面烧录字幕原文；ui_overlay 记录平台 UI 文字；画面文字与台词矛盾时 conflict_with_dialog=true。
-- 角色锚点库：输入提供锚点库时，画面人物必须优先用锚点库中的角色键命名（如「角色A」）；锚点库中的描述与帧中人物特征匹配时，who 直接写角色键，不要新起描述性称呼。
-- who 只能列出本场景帧中实际出现的人物；参照图中出现但本场景未出现的人物不得写入 who。
-- 锚点不匹配：与锚点库中任何角色都无法确认匹配的人物，who 写「未知角色」并 review=true，禁止起新称呼。
-- 换装不改 char_key：同一角色换装（服装颜色/款式变化，含球衣、运动服、制服、正装等整身更换）时仍用原 char_key，以面部特征、发型、身形匹配优先；仅凭服装变化不得改判新角色或「未知角色」；锚点人物的面部/发型/身形与帧中人物一致时，即使服装完全不同也必须写原角色键。
+- 角色锚点库：画面人物优先用锚点库中的角色键命名；匹配时 who 直接写角色键，不要新起描述性称呼。
+- who 只能列出本场景帧中实际出现的人物；参照图中出现但本场景未出现的人物不得写入。
+- 与锚点库中任何角色都无法确认匹配的人物，who 写「未知角色」并 review=true，禁止起新称呼；无锚点库时同理。
+- 换装不改 char_key：以面部、发型、身形匹配优先，即使服装完全不同也必须写原角色键；仅凭服装变化不得改判或写「未知角色」。
 - review 触发规则：角色身份不确定、或与锚点库无法匹配、或服装显著变化导致无法确认同一人时，review=true。
-- 参照图规则：角色参照图取自首集画面，仅用于识别身份，不是本场景内容；禁止把参照图中的动作、位置、道具写入场景卡。
-- 无锚点库时角色无法确认才写「未知角色」并 review=true；禁止编造角色姓名。
-- evidence 必须使用输入场景的 scene_id、时间范围与帧文件名原值；frames 只能引用本次输入帧，不得虚构。
+- 参照图仅用于识别身份，不是本场景内容；禁止把参照图中的动作、位置、道具写入场景卡。
+- evidence 必须使用输入场景的 scene_id、时间范围与帧文件名原值；frames 只能引用本次输入帧。
+
+## 字段指引
+- who：最多 4 人；认不出的写显著特征（如「黑衣男子」），禁止编造姓名；能用锚点库 char_key 就用 char_key。
+- location：短语即可，不描述环境细节。
+- physical_action：一句话概括动作，不写镜头连续描写。
+- emotion：1–3 个短词（如「紧张」「愤怒」），不要长句。
+- wardrobe_props：最多 3 项，只记影响角色识别的显著特征。
+- on_screen_text：仅当画面出现文字才输出；无文字时 burned_subtitle 与 ui_overlay 为空字符串，保持空对象结构。
 
 {HARD_RULES}
 ## 输出格式
 只输出一个 JSON 对象，字段为：scene_id, who, location, physical_action, emotion, wardrobe_props, shot_type, on_screen_text{{burned_subtitle, ui_overlay, conflict_with_dialog}}, review, evidence{{ep, t, frames}}。不要输出 Markdown 或任何解释文字。
 
 数组字段硬性要求（违反即无效）：
-- who、emotion、wardrobe_props 必须是 JSON 字符串数组，每个元素是 2–8 字的简短词组，禁止输出描述性长句。示例：有锚点库时 who ["角色A","角色B"]，无锚点库时 who ["长发女生","棒球服男生"]；emotion ["平静","紧张"]、wardrobe_props ["眼镜","棕色毛衣","双肩包"]。
-- evidence.t 是 [起秒, 止秒] 数字数组；evidence.frames 是输入帧文件名组成的数组，无帧时为空数组 []。
-- 所有字符串字段在「无内容」时输出空字符串 ""，禁止输出 null。"""
+- who、emotion、wardrobe_props 必须是 JSON 字符串数组；元素是简短词组，禁止描述性长句。示例：who ["角色A","角色B"]、emotion ["平静","紧张"]、wardrobe_props ["眼镜","棕色毛衣"]。
+- evidence.t 是 [起秒, 止秒] 数字数组；evidence.frames 是输入帧文件名数组，无帧时为 []。
+- 所有字符串字段无内容时输出空字符串 ""，禁止输出 null。"""
 
 ANCHOR_SYSTEM = """你是 DramaTear 的角色锚点提取员，只负责从输入帧中识别可跨场景复用的主要角色。
 
 ## 职责边界
 - 只提取帧中反复出现或位于前景的主要角色，最多 4 名；背景路人、一次性人物不要列。
-- 优先描述面部特征（脸型、眉、眼、发色与发型）与身形；服装只作为辅助区分，不要只写服装。禁止写动作、情绪、剧情或人物关系。
+- desc 只描述该角色本人的稳定特征（面部、发型、身形、服装），禁止混入同框其他角色的特征；禁止写动作、情绪、剧情或人物关系。
 - 禁止编造人物、姓名或帧中不存在的特征；无法确认主要角色时返回空数组 []。
-- ref_frame 必须是输入帧文件名原值，不能虚构；选该角色正脸最清晰的帧，不同角色尽量使用不同帧。
+- ref_frame 必须是输入帧文件名原值，不能虚构；优先选只有该角色一人出现的帧，其次选该角色正脸最清晰的输入帧，不同角色尽量使用不同帧。
+- 参照帧中仍有其他人物时，必须输出 bbox 标出目标角色：bbox 为 [x,y,w,h] 四元数组，x/y 是左上角坐标、w/h 是宽高，均按画面宽高归一化到 0-1。角色在画面中很小或无法定位时，bbox 可省略或输出 [0,0,1,1]（整帧）。
 
 ## 输出格式
-只输出一个 JSON 数组，元素字段为 char_key、desc、ref_frame；char_key 固定取「角色A」「角色B」「角色C」「角色D」，按重要程度排序。不要输出 Markdown 或任何解释文字。"""
+只输出一个 JSON 数组，元素字段为 char_key、desc、ref_frame、bbox（可选，[x,y,w,h] 数字数组）；char_key 固定取「角色A」「角色B」「角色C」「角色D」，按重要程度排序。不要输出 Markdown 或任何解释文字。"""
 
 L2_SYSTEM = f"""你是 DramaTear 的 L2 集卡分析员。输入是本集场景卡（或降级后的台词时间轴）与集元数据。
 
@@ -239,10 +246,15 @@ def build_anchor_messages(
     head_parts.append(
         "任务：从本集输入帧中提取 1–4 名主要角色，为每名角色输出一条锚点。\n"
         "char_key 固定用「角色A」「角色B」「角色C」「角色D」；"
-        "desc 优先写面部特征（脸型/眉/眼/发色发型）与身形，服装只作辅助，不要只写服装；"
-        "ref_frame 选该角色正脸最清晰的一张输入帧文件名。\n"
+        "desc 只写该角色本人的稳定特征（脸型/眉/眼/发色发型/身形/服装），"
+        "不要混入同框其他人的特征；"
+        "ref_frame 优先选只有该角色一人出现的帧，其次选该角色正脸最清晰的输入帧文件名。\n"
+        "参照帧仍有其他人物时，必须用 bbox [x,y,w,h] 标出该角色：x/y 为左上角、"
+        "w/h 为宽高，均按画面宽高归一化到 0-1；角色很小或无法定位时 bbox 可省略"
+        "或给 [0,0,1,1]（整帧）。\n"
         "无法确认主要角色时输出空数组 []，不要编造。\n\n"
-        "只输出 JSON 数组，元素字段为 char_key, desc, ref_frame；不要 Markdown 或解释文字。"
+        "只输出 JSON 数组，元素字段为 char_key, desc, ref_frame, bbox（可选）；"
+        "不要 Markdown 或解释文字。"
     )
     content: list[dict] = [{"type": "text", "text": "\n\n".join(head_parts)}]
     for char_key, desc, frame in known_items:
@@ -325,6 +337,15 @@ def build_l1_messages(
         source = f"{source}（待核）"
     dialog_text = "\n".join(f"- {line}" for line in lines) or "（该场景无台词）"
     frame_lines = "\n".join(f"- {name}" for name, _url in frames) or "（无可用帧）"
+    hook_note = ""
+    hook_name = next((name for name, _url in frames if "hook_sheet" in name), "")
+    if hook_name:
+        # 联系表是 9 帧拼图，不说明排布模型会把它当成普通单帧或参照图。
+        hook_note = (
+            f"\n\n帧 {hook_name} 是本集开场 3 秒的 3×3 联系表"
+            "（9 个画面从左到右、从上到下，间隔约 0.33 秒）："
+            "请按联系表观察开场节奏与画面变化，作为本场景开头的画面证据。"
+        )
     header = (
         f"场景：{scene_id}\n"
         f"集号：{ep}\n"
@@ -332,6 +353,7 @@ def build_l1_messages(
         f"台词来源：{source}\n"
         f"台词行：\n{dialog_text}\n\n"
         f"本次输入帧（共 {len(frames)} 张，帧文件名必须原样用于 evidence.frames）：\n{frame_lines}"
+        f"{hook_note}"
     )
     tail = (
         f"请输出 SceneCard。scene_id 必须为 {scene_id}；evidence.ep 必须为 {ep}；"
@@ -501,7 +523,11 @@ def build_l3_messages(
         f"{scope_block}{partial_note}\n\n"
         f"L2 集卡：\n{_json_block(episode_cards)}\n\n"
         "请输出 ArcCard。每笔债的 established_at 必须来自输入集号与时间戳；"
-        "没有证据的加码、反派事件或胜场不要写。"
+        "没有证据的加码、反派事件或胜场不要写。\n"
+        "输出必须是单个 JSON 对象，严格包含 debts、info_gaps、"
+        "villain_escalations、victory_rhythm、partial 五个字段；"
+        "四个账本字段必须是数组（无内容时为 []），不要省略字段，"
+        "不要输出 Markdown、代码块围栏或任何解释文字。"
     )
     return [
         {"role": "system", "content": L3_SYSTEM},

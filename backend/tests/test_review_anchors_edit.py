@@ -262,6 +262,46 @@ def test_anchor_edit_only_touches_matching_video_for_frame(engine) -> None:
     assert second["frame"] == "b.jpg"
 
 
+# ---------- 项目角色库 ----------
+
+
+def test_anchor_library_reads_project_registry(engine) -> None:
+    _add_video(engine, project_id=1)
+    registry_dir = settings.data_dir / "work" / "project_1"
+    registry_dir.mkdir(parents=True)
+    (registry_dir / "char_anchors.json").write_text(json.dumps({
+        "project_id": 1,
+        "characters": [
+            {"char_key": "角色A", "desc": "女主描述", "appearances": [
+                {"video_id": 1, "ep_no": 1, "ref_frame": "ep1_s1_0.jpg"},
+                {"video_id": 2, "ep_no": 2, "ref_frame": "ep2_s1_0.jpg"},
+            ], "states": [
+                {"ep_no": 1, "video_id": 1, "desc": "女主旧造型", "ref_frame": "ep1_s1_0.jpg"},
+                {"ep_no": 2, "video_id": 2, "desc": "女主描述", "ref_frame": "ep2_s1_0.jpg"},
+            ]},
+            {"char_key": "角色B", "desc": "男主描述", "appearances": []},
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+    with Session(engine) as db:
+        task = Task(video_id=1, status="waiting", stage="awaiting_report_review")
+        db.add(task)
+        db.commit()
+        db.refresh(task)
+        task_id = task.id
+
+    response = _client(engine).get(f"/api/tasks/{task_id}/review/anchor-library")
+    assert response.status_code == 200, response.text
+    characters = {item["char_key"]: item for item in response.json()["characters"]}
+    assert set(characters) == {"角色A", "角色B"}
+    assert characters["角色A"]["desc"] == "女主描述"
+    assert characters["角色A"]["latest"] == {"video_id": 2, "ref_frame": "ep2_s1_0.jpg"}
+    assert [item["video_id"] for item in characters["角色A"]["appearances"]] == [1, 2]
+    assert [state["ep_no"] for state in characters["角色A"]["states"]] == [1, 2]
+    assert characters["角色A"]["states"][0]["desc"] == "女主旧造型"
+    assert characters["角色B"]["latest"] is None
+    assert characters["角色B"]["states"] == []
+
+
 # ---------- 新增锚点 ----------
 
 

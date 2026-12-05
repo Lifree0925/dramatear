@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   CheckCircle2,
   Clock3,
@@ -78,26 +78,108 @@ export default function TrendingPage() {
   const setBrowser = useSetTrendingBrowser();
   const setProxy = useSetTrendingProxy();
   const clearCache = useClearTrendingCache();
-  const proxyInput = useRef<HTMLInputElement>(null);
   const [downloading, setDownloading] = useState<TrendingDrama | null>(null);
   const [preview, setPreview] = useState<TrendingDrama | null>(null);
+  const [proxyDraft, setProxyDraft] = useState("");
+  const [proxyFocused, setProxyFocused] = useState(false);
+  const [proxySaved, setProxySaved] = useState(false);
+  const proxyDirty = useRef(false);
+  const proxySaveTask = useRef<Promise<boolean> | null>(null);
+  const proxySavedTimer = useRef<number | null>(null);
+  const collectingRef = useRef(false);
   const browser: TrendingBrowser = browserQuery.data?.browser ?? "system";
   const savedProxy = proxyQuery.data?.proxy;
 
   const data = dramasQuery.data;
   const items = data?.items ?? [];
   const collecting = refresh.isPending || setProxy.isPending;
+  const [searchParams] = useSearchParams();
+  const focusId = searchParams.get("focus");
+  const [dismissedFocus, setDismissedFocus] = useState<string | null>(null);
+  const handledFocus = useRef<string | null>(null);
+  // 榜单里存在该剧才高亮；找不到时静默忽略，避免出现无对应行的定位状态
+  const focusVisible =
+    focusId !== null && items.some((drama) => drama.drama_id === focusId);
+  const highlightId =
+    focusVisible && dismissedFocus !== focusId ? focusId : null;
+
+  // 从热播榜抽屉跳转进来时定位对应剧集；数据就绪后只滚动一次
+  useEffect(() => {
+    if (!focusId || !focusVisible || handledFocus.current === focusId) return;
+    const target = document.getElementById(`trending-${focusId}`);
+    if (!target) return;
+    handledFocus.current = focusId;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [focusId, focusVisible]);
+
+  // 高亮保持 2 秒后移除，由行的颜色过渡自然淡出
+  useEffect(() => {
+    if (!highlightId) return;
+    const timer = window.setTimeout(() => setDismissedFocus(highlightId), 2000);
+    return () => window.clearTimeout(timer);
+  }, [highlightId]);
+
+  // 外部查询刷新时只在用户未聚焦且没有未保存修改时回填，避免打断正在输入的内容
+  useEffect(() => {
+    if (proxyFocused || proxyDirty.current) return;
+    setProxyDraft(savedProxy ?? "");
+  }, [savedProxy, proxyFocused]);
+
+  useEffect(() => {
+    return () => {
+      if (proxySavedTimer.current !== null) {
+        window.clearTimeout(proxySavedTimer.current);
+      }
+    };
+  }, []);
+
+  const flashProxySaved = () => {
+    setProxySaved(true);
+    if (proxySavedTimer.current !== null) {
+      window.clearTimeout(proxySavedTimer.current);
+    }
+    proxySavedTimer.current = window.setTimeout(() => setProxySaved(false), 2000);
+  };
+
+  // 失焦与「开始采集」可能同时触发保存，复用同一请求避免重复 PUT
+  const saveProxyDraft = (raw: string): Promise<boolean> => {
+    const value = raw.trim();
+    // PUT 成功后查询可能尚未回填，用最近一次写入的返回判断是否已持久化，避免重复保存
+    const persisted = setProxy.data?.proxy ?? savedProxy ?? "";
+    if (value === persisted) {
+      proxyDirty.current = false;
+      if (raw !== value) setProxyDraft(value);
+      return Promise.resolve(true);
+    }
+    if (proxySaveTask.current !== null) return proxySaveTask.current;
+    const task = setProxy
+      .mutateAsync(value)
+      .then((result) => {
+        proxyDirty.current = false;
+        // 后端会补全协议并规范化，用返回值回显避免输入框与已存值不一致
+        setProxyDraft(result.proxy);
+        flashProxySaved();
+        return true;
+      })
+      .catch(() => false)
+      .finally(() => {
+        proxySaveTask.current = null;
+      });
+    proxySaveTask.current = task;
+    return task;
+  };
 
   const collect = async () => {
-    if (!settingsReady || collecting) return;
+    if (!settingsReady || collectingRef.current || refresh.isPending) return;
+    collectingRef.current = true;
     try {
-      const requestedProxy = proxyInput.current?.value.trim() ?? "";
-      if (requestedProxy !== (savedProxy ?? "")) {
-        await setProxy.mutateAsync(requestedProxy);
-      }
+      // 采集依赖代理设置，先确保输入框当前值已写入；保存失败时留在本页展示错误
+      if (!(await saveProxyDraft(proxyDraft))) return;
       await refresh.mutateAsync();
     } catch {
       // 具体错误由下方状态提示展示
+    } finally {
+      collectingRef.current = false;
     }
   };
 
@@ -143,18 +225,40 @@ export default function TrendingPage() {
             <div className="relative min-w-0 flex-1 sm:flex-none">
               <Globe2 className="pointer-events-none absolute top-2 left-2 size-4 text-(--color-muted)" />
               <input
-                key={savedProxy ?? "proxy-loading"}
-                ref={proxyInput}
                 aria-label="代理地址"
-                defaultValue={savedProxy ?? ""}
-                placeholder="代理 http://127.0.0.1:7897"
-                className="h-8 w-full rounded-lg border border-input bg-(--color-surface) pr-2 pl-8 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 sm:w-56"
+                value={proxyDraft}
+                onChange={(event) => {
+                  proxyDirty.current = true;
+                  setProxySaved(false);
+                  setProxyDraft(event.target.value);
+                }}
+                onFocus={() => setProxyFocused(true)}
+                onBlur={() => {
+                  setProxyFocused(false);
+                  void saveProxyDraft(proxyDraft);
+                }}
+                placeholder="留空直连（如 http://127.0.0.1:7897）"
+                className={`h-8 w-full rounded-lg border bg-(--color-surface) pr-2 pl-8 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 sm:w-56 ${
+                  proxySaved ? "border-(--color-success)" : "border-input"
+                }`}
                 disabled={!settingsReady || collecting}
                 autoCapitalize="off"
                 autoCorrect="off"
                 spellCheck={false}
               />
             </div>
+            {/* 窄屏用边框变色反馈，避免反馈文字挤占代理地址的显示空间 */}
+            <span
+              aria-hidden="true"
+              className={`hidden shrink-0 text-[11px] text-(--color-success) transition-opacity duration-500 sm:inline ${
+                proxySaved ? "opacity-100" : "opacity-0"
+              }`}
+            >
+              已保存
+            </span>
+            <span className="sr-only" aria-live="polite">
+              {proxySaved ? "代理已保存" : ""}
+            </span>
           </div>
           <div className="flex items-center gap-2 sm:ml-auto">
             <Button
@@ -162,7 +266,7 @@ export default function TrendingPage() {
               variant="outline"
               className="flex-1 sm:flex-none"
               onClick={() => void collect()}
-              disabled={!settingsReady || collecting || clearCache.isPending}
+              disabled={!settingsReady || refresh.isPending || clearCache.isPending}
             >
               {collecting ? <Spinner /> : <RefreshCw />}
               {refresh.isPending ? "正在采集…" : setProxy.isPending ? "保存代理…" : "开始采集"}
@@ -215,6 +319,7 @@ export default function TrendingPage() {
               <DramaRow
                 key={drama.drama_id}
                 drama={drama}
+                highlighted={highlightId === drama.drama_id}
                 onDownload={setDownloading}
                 onPreview={setPreview}
               />
@@ -241,10 +346,12 @@ export default function TrendingPage() {
 
 function DramaRow({
   drama,
+  highlighted,
   onDownload,
   onPreview,
 }: {
   drama: TrendingDrama;
+  highlighted: boolean;
   onDownload: (drama: TrendingDrama) => void;
   onPreview: (drama: TrendingDrama) => void;
 }) {
@@ -254,7 +361,12 @@ function DramaRow({
   const initial = drama.title.trim().charAt(0) || "剧";
 
   return (
-    <div className="flex items-center gap-2 border-b border-(--color-border) px-2.5 py-3 transition-colors last:border-b-0 hover:bg-(--color-panel) sm:gap-3 sm:px-4">
+    <div
+      id={`trending-${drama.drama_id}`}
+      className={`flex items-center gap-2 border-b border-(--color-border) px-2.5 py-3 transition-colors duration-500 last:border-b-0 hover:bg-(--color-panel) sm:gap-3 sm:px-4 ${
+        highlighted ? "bg-(--color-accent-soft)" : ""
+      }`}
+    >
       <span
         aria-label={`第 ${drama.rank} 名`}
         className={`w-4 shrink-0 text-right text-[13px] font-semibold tabular-nums sm:w-5 ${

@@ -77,6 +77,47 @@ function Write-InstallerControls {
   }
 }
 
+function ConvertTo-SendKeysLiteral {
+  param([string]$Text)
+  # SendKeys 只把 + ^ % ~ ( ) { } 当控制符；反斜杠是普通字符，额外包 {} 会被当成无效按键名。
+  $literal = [System.Text.StringBuilder]::new()
+  foreach ($character in $Text.ToCharArray()) {
+    switch ([string]$character) {
+      '+' { [void]$literal.Append("{+}") }
+      '^' { [void]$literal.Append("{^}") }
+      '%' { [void]$literal.Append("{%}") }
+      '~' { [void]$literal.Append("{~}") }
+      '(' { [void]$literal.Append("{(}") }
+      ')' { [void]$literal.Append("{)}") }
+      '{' { [void]$literal.Append("{{}") }
+      '}' { [void]$literal.Append("{}}") }
+      default { [void]$literal.Append($character) }
+    }
+  }
+  return $literal.ToString()
+}
+
+function Test-InstallerNextButton {
+  param([System.Diagnostics.Process]$Process)
+  # 页面切换瞬间窗口句柄可能失效；查不到就等下一轮，不能因此中断整个安装流程。
+  try {
+    $Process.Refresh()
+    if ($Process.HasExited -or $Process.MainWindowHandle -eq [IntPtr]::Zero) { return $false }
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
+    if (-not $window) { return $false }
+    $controls = $window.FindAll(
+      [System.Windows.Automation.TreeScope]::Descendants,
+      [System.Windows.Automation.Condition]::TrueCondition
+    )
+    $next = @($controls | Where-Object {
+      $_.Current.ClassName -eq "Button" -and $_.Current.Name -match "Next|下一步"
+    })
+    return ($next.Count -gt 0)
+  } catch {
+    return $false
+  }
+}
+
 $appProcess = $null
 $oldDataDir = $env:DT_DATA_DIR
 try {
@@ -119,7 +160,7 @@ try {
   }
   Remove-Item -LiteralPath $selfCheckLog -Force -ErrorAction SilentlyContinue
 
-  # 3) 即使已有数据指针，覆盖安装仍必须显示数据位置页并保存新选择。
+  # 3) 即使已有数据指针，覆盖安装仍必须显示数据位置页，并把测试选择真正落盘到两处。
   Add-Type -AssemblyName UIAutomationClient
   Add-Type -AssemblyName UIAutomationTypes
   Add-Type -AssemblyName System.Windows.Forms
@@ -141,6 +182,10 @@ try {
     $existingPointer,
     [System.Text.UTF8Encoding]::new($false)
   )
+  $chosenData = Join-Path $workDir "chosen-data"
+  New-Item -ItemType Directory -Force -Path $chosenData | Out-Null
+  # 安装器写盘前统一把反斜杠换成正斜杠，断言按同样形式比较。
+  $chosenDataChoice = $chosenData.Replace("\", "/")
   $interactiveProcess = Start-Process -FilePath $installerPath -PassThru
   $installerShell = New-Object -ComObject WScript.Shell
   try {
@@ -168,25 +213,96 @@ try {
       [System.Windows.Automation.TreeScope]::Descendants,
       [System.Windows.Automation.Condition]::TrueCondition
     )
-    $hasPathInput = @($allControls | Where-Object { $_.Current.ClassName -eq "Edit" }).Count -gt 0
+    $pathInput = @($allControls | Where-Object { $_.Current.ClassName -eq "Edit" }) | Select-Object -First 1
     $hasBrowseButton = @($allControls | Where-Object {
       $_.Current.ClassName -eq "Button" -and $_.Current.Name -match "Browse|浏览"
     }).Count -gt 0
     $hasNextButton = @($allControls | Where-Object {
       $_.Current.ClassName -eq "Button" -and $_.Current.Name -match "Next|下一步"
     }).Count -gt 0
-    if (-not $hasPathInput -or -not $hasBrowseButton -or -not $hasNextButton) {
+    if (-not $pathInput -or -not $hasBrowseButton -or -not $hasNextButton) {
       throw "数据位置页控件不完整"
     }
-    # NSIS 按钮不暴露 UIA InvokePattern；真实点击由用户完成，CI 验证页面与控件存在。
-    Write-Host "交互安装数据位置页通过"
+
+    # NSIS 按钮不暴露 UIA InvokePattern；聚焦输入框后用真实按键输入路径并回车进入下一页。
+    $null = $installerShell.AppActivate($interactiveProcess.Id)
+    Start-Sleep -Milliseconds 300
+    try {
+      $pathInput.SetFocus()
+    } catch {
+      [System.Windows.Forms.SendKeys]::SendWait("{TAB}")
+    }
+    Start-Sleep -Milliseconds 200
+    [System.Windows.Forms.SendKeys]::SendWait((ConvertTo-SendKeysLiteral $chosenData))
+    Start-Sleep -Milliseconds 300
+    # SendKeys 依赖前台焦点；值不对时用 UIA 直接赋值兜底，确保提交的是测试路径。
+    $valuePattern = $null
+    try {
+      $valuePattern = $pathInput.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    } catch {
+      Write-Host "数据位置输入框不支持 ValuePattern，跳过输入值回读校验"
+    }
+    if ($valuePattern) {
+      if ($valuePattern.Current.Value -ne $chosenData) {
+        $valuePattern.SetValue($chosenData)
+      }
+      if ($valuePattern.Current.Value -ne $chosenData) {
+        throw "数据位置输入框内容不是测试路径：$($valuePattern.Current.Value)"
+      }
+    }
+    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+
+    # 数据页之后可能还有开始菜单页；只有出现 Next 按钮时才补按 Enter，安装开始后不再发送。
+    $installDeadline = [DateTime]::UtcNow.AddSeconds(300)
+    $lastAdvance = [DateTime]::UtcNow
+    $installedUninstaller = Join-Path $installDir "uninstall.exe"
+    while ([DateTime]::UtcNow -lt $installDeadline) {
+      if (Test-Path -LiteralPath $installedUninstaller) { break }
+      $interactiveProcess.Refresh()
+      if ($interactiveProcess.HasExited) {
+        throw "交互安装在完成前退出（code=$($interactiveProcess.ExitCode)）"
+      }
+      if (([DateTime]::UtcNow - $lastAdvance).TotalMilliseconds -ge 800 -and
+          (Test-InstallerNextButton $interactiveProcess) -and
+          $installerShell.AppActivate($interactiveProcess.Id)) {
+        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+        $lastAdvance = [DateTime]::UtcNow
+      }
+      Start-Sleep -Milliseconds 300
+    }
+    if (-not (Test-Path -LiteralPath $installedUninstaller)) {
+      Write-InstallerControls $interactiveProcess
+      throw "交互安装 300 秒内未完成"
+    }
+
+    $choiceFiles = @(
+      $choiceFile
+      (Join-Path $installDir "data-location-choice.txt")
+    )
+    foreach ($savedChoice in $choiceFiles) {
+      if (-not (Test-Path -LiteralPath $savedChoice)) {
+        throw "安装器没有写入数据位置选择文件：$savedChoice"
+      }
+      $savedText = [System.IO.File]::ReadAllText(
+        $savedChoice,
+        [System.Text.Encoding]::Unicode
+      )
+      $savedText = $savedText.Trim([char]0xFEFF).Trim()
+      if ($savedText -ne $chosenDataChoice) {
+        throw "数据位置选择内容不符：$savedChoice`n期望=$chosenDataChoice`n实际=$savedText"
+      }
+    }
+    Write-Host "交互安装数据位置已写入两处：$chosenDataChoice"
   } finally {
     Stop-TestProcessTree $interactiveProcess
     $interactiveProcess.WaitForExit(10000)
     $interactiveUninstaller = Join-Path $installDir "uninstall.exe"
     if (Test-Path $interactiveUninstaller) {
       Start-Process -FilePath $interactiveUninstaller -ArgumentList "/S" -Wait | Out-Null
+      Start-Sleep -Seconds 2
     }
+    Remove-Item -LiteralPath (Join-Path $installDir "data-location-choice.txt") -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $installDir "data-location-choice.txt.tmp") -Force -ErrorAction SilentlyContinue
     if ($hadChoiceFile) {
       [System.IO.File]::WriteAllBytes($choiceFile, $oldChoiceBytes)
     } else {

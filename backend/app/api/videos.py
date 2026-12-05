@@ -61,6 +61,9 @@ class VideoListItem(BaseModel):
     status: str
     duration_s: float | None
     created_at: datetime | None
+    # 爆款库连续播放要按项目分组、按集号排序，列表直接给出归属
+    project_id: int | None = None
+    ep_no: int | None = None
     # 失败原因随列表返回，前端失败行无需再拉详情
     error: str | None = None
 

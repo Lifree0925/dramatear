@@ -16,7 +16,13 @@ from app.core.config import settings
 from app.pipeline.p1_preprocess.asr import AsrConfigError, AsrError, transcribe
 from app.pipeline.p1_preprocess.cc_probe import probe_cc
 from app.pipeline.p1_preprocess.coverage import classify_coverage, coverage_ratio
-from app.pipeline.p1_preprocess.frames import extract_frames, plan_frames
+from app.pipeline.p1_preprocess.frames import (
+    extract_frames,
+    extract_hook_sheet,
+    i_frame_timestamps,
+    plan_frames,
+    plan_hook_sheet,
+)
 from app.pipeline.p1_preprocess.scenes import (
     FfmpegError,
     FfmpegUnavailable,
@@ -148,7 +154,14 @@ def preprocess_video(video, *, force: bool = False, db=None) -> dict:
         warnings.append(f"场景切分异常，整片作为单场景：{exc}")
         scenes = [{"start": 0.0, "end": round(duration, 3)}]
 
-    frame_plans = plan_frames(scenes, episode=1, low_subtitle=low_subtitle)
+    # I 帧骨架只是一层更贴近镜头切换的采样偏好；解析不到就回落均匀采样，
+    # 不能因为 ffmpeg 输出格式差异阻断整条预处理。
+    i_times = i_frame_timestamps(path)
+    if not i_times:
+        warnings.append("未探测到 I 帧，抽帧回落均匀采样")
+    frame_plans = plan_frames(
+        scenes, episode=1, low_subtitle=low_subtitle, i_times=i_times
+    )
     work_dir = _work_dir(video_id)
     frames_dir = work_dir / "frames"
     try:
@@ -160,16 +173,33 @@ def preprocess_video(video, *, force: bool = False, db=None) -> dict:
         generated = []
         warnings.append(f"抽帧失败：{exc}")
 
+    hook_plan = plan_hook_sheet(scenes[0], episode=1) if scenes else None
+    hook_sheet = ""
+    if hook_plan is not None:
+        ok, reason = extract_hook_sheet(path, hook_plan, frames_dir)
+        if ok:
+            hook_sheet = str(hook_plan["filename"])
+        else:
+            warnings.append(f"开场联系表生成失败：{reason}")
+
     # 强制重跑时抽帧规格可能变化（如低字幕 5 帧改成 4 帧），清掉未引用的旧帧。
     referenced = {str(plan["filename"]) for plan in generated}
+    if hook_sheet:
+        referenced.add(hook_sheet)
     if frames_dir.is_dir():
         for stale in frames_dir.glob("*.jpg"):
-            if stale.name not in referenced:
-                stale.unlink(missing_ok=True)
+            # anchor_* 是锚点裁剪图，不是抽帧产物；删除会让已落盘注册表
+            # 指向的参照帧失效，而锚点缓存命中又不会重新生成。
+            if stale.name in referenced or stale.name.startswith("anchor_"):
+                continue
+            stale.unlink(missing_ok=True)
 
     frames_by_scene: dict[str, list[str]] = {}
     for plan in generated:
         frames_by_scene.setdefault(str(plan["scene_id"]), []).append(str(plan["filename"]))
+    # 联系表属于第一场景的证据，追加在现有帧之后，不改动既有帧的顺序与结构。
+    if hook_sheet and hook_plan is not None:
+        frames_by_scene.setdefault(str(hook_plan["scene_id"]), []).append(hook_sheet)
 
     asr_used = "asr" in subtitle_sources
     scene_payload = []

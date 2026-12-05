@@ -1,26 +1,40 @@
-"""多集项目编排：逐集 L1/L2 复用单集执行函数，再聚合成项目级 L3/L4。
+"""多集项目编排：锚点并行提取与归一 → 集间并行 L1 → 完成即跑 L2，最后聚合 L3/L4。
 
 集级产物仍落在 work/{video_id}/cards/，与单集链路共用同一套断点续跑判断；
 项目聚合产物单独落在 work/project_{id}/cards/，避免覆盖任何单集卡片。
+
+并行边界：db 与配置快照只在主线程读取，模型客户端、anchor_review 开关与
+锚点冻结副本在主线程解析后传入工作线程；项目注册表只在主线程按集号顺序
+合并，工作线程只写各自 video 的卡片文件。
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sqlalchemy import select
 
 from app.core.config import settings
+from app.models.settings import ModelSettings
 from app.models.video import Video
 from app.pipeline.p1_preprocess.preprocess import preprocess_video
 from app.pipeline.p2_analyze import analyze as analyze_mod
 from app.pipeline.p2_analyze._llm import CardValidationError
 from app.pipeline.p2_analyze.char_anchors import (
+    apply_known_renames,
+    apply_registry_renames,
     load_cached_anchors,
     load_known_characters,
+    merge_anchor_libraries,
     merge_into_registry,
+    reconcile_anchors,
     registry_path,
 )
 from app.pipeline.p2_analyze.provider import ConfigurationError, ProviderError
@@ -29,6 +43,45 @@ logger = logging.getLogger(__name__)
 
 # 集级函数对单集链路给出的降级提示，多集时由编排层替换为逐集口径
 _L2_MISSING_WARNING = "L2 未产出集卡，L3/L4 已跳过"
+
+# 全局 L1 场景并发上限：GLM 视觉模型实测约 10 路可用，8 路留出重试余量；
+# 可用 DT_L1_WORKERS 覆盖，便于按账号限流调低而不改代码。
+GLOBAL_L1_WORKERS = 8
+
+
+def _l1_workers() -> int:
+    """读取 L1 全局并发度；非法环境变量回落默认值，避免 0/负数建不出池。"""
+
+    raw = os.environ.get("DT_L1_WORKERS", "").strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return GLOBAL_L1_WORKERS
+    return value if value >= 1 else GLOBAL_L1_WORKERS
+
+
+@dataclass
+class _EpisodeJob:
+    """待拆解集的任务槽：Phase A 填锚点，Phase B/C 填 L1/L2 结果。"""
+
+    index: int
+    video: Video
+    ep: int
+    warnings: list[str] = field(default_factory=list)
+    episode_anchors: list[dict] = field(default_factory=list)
+    l1_anchors: list[dict] | None = None
+    layer: dict | None = None
+
+
+@dataclass
+class _ResumedEpisode:
+    """断点续跑集：只回填注册表与汇总，不进入并行拆解。"""
+
+    index: int
+    ep: int
+    card: dict
+    l1_count: int
+    names: list[str]
 
 
 def project_work_dir(project_id) -> Path:
@@ -108,6 +161,15 @@ def _ensure_preprocessed(video, db) -> dict:
             f"视频 {video.id} 预处理后仍未产出 episodes.json"
         )
     return episode
+
+
+def _anchor_review_enabled(snapshot_session) -> bool:
+    """确认开关与模型配置一样走任务快照；主线程读好后传给 Phase A。"""
+
+    if snapshot_session is None:
+        return False
+    row = snapshot_session.get(ModelSettings, 1)
+    return bool(getattr(row, "anchor_review", False))
 
 
 def _project_data_card(project, ep_count: int) -> dict:
@@ -200,6 +262,212 @@ def _aggregate(
     return arc_payload, show_payload
 
 
+def _extract_episode_anchors(
+    video,
+    ep: int,
+    known_characters: list[dict] | None,
+    client_l1,
+    progress,
+) -> tuple[int, list[str], list[dict], list[dict] | None]:
+    """Phase A 单集锚点提取；只读共享的 known_characters 冻结副本。"""
+
+    episode, actual_ep = analyze_mod._apply_episode_number(video.id, ep)
+    if progress is not None:
+        progress(phase="anchors", message=f"Ep{actual_ep} 提取角色锚点", ep=actual_ep)
+    anchor_warnings: list[str] = []
+    episode_anchors, l1_anchors = analyze_mod._build_l1_anchors(
+        episode,
+        client=client_l1,
+        video_id=video.id,
+        ep=actual_ep,
+        warnings=anchor_warnings,
+        known_characters=known_characters,
+    )
+    return actual_ep, anchor_warnings, episode_anchors, l1_anchors
+
+
+def _prepare_anchor_inputs(
+    jobs: list[_EpisodeJob],
+    *,
+    registry: Path,
+    client_l1,
+    client_l2,
+    workers: int,
+    progress,
+) -> tuple[_EpisodeJob, list[dict]]:
+    """Phase A：首集串行建基准，其余并发提取，再跨集归一并顺序入库。
+
+    返回 (基准集, 供确认卡片回填参照帧的已知角色表)。
+    """
+
+    base = jobs[0]
+    base.ep, base.warnings, base.episode_anchors, base.l1_anchors = (
+        _extract_episode_anchors(base.video, base.ep, [], client_l1, progress)
+    )
+    # 基准集立即入库，后续集才能把它的角色键当作已知角色注入提取提示。
+    merge_into_registry(registry, base.episode_anchors, base.video.id, base.ep)
+    # 冻结副本：所有池线程只读同一份列表，不能再读取会继续变化的注册表。
+    # 基准集就是后续集能对齐的「当前时刻」，角色描述取该集之前的最新状态，
+    # 避免第 N 集拿到后期换装后的造型描述。
+    frozen_known = copy.deepcopy(load_known_characters(registry, ep=base.ep))
+
+    rest = jobs[1:]
+    if rest:
+        pool = ThreadPoolExecutor(
+            max_workers=min(len(rest), workers), thread_name_prefix="anchor-extract"
+        )
+        futures = {
+            pool.submit(
+                _extract_episode_anchors,
+                job.video,
+                job.ep,
+                frozen_known,
+                client_l1,
+                progress,
+            ): job
+            for job in rest
+        }
+        try:
+            for future in as_completed(futures):
+                job = futures[future]
+                (
+                    job.ep,
+                    job.warnings,
+                    job.episode_anchors,
+                    job.l1_anchors,
+                ) = future.result()
+        except BaseException:
+            # 配置缺失等硬错误要尽快抛给 API；在途的视觉请求无法中断。
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            pool.shutdown(wait=True)
+
+    review_known = frozen_known
+    plan = None
+    if len(jobs) >= 2 and sum(len(job.episode_anchors) for job in jobs) >= 2:
+        plan = reconcile_anchors(
+            [
+                {
+                    "video_id": job.video.id,
+                    "ep_no": job.ep,
+                    "anchors": job.episode_anchors,
+                }
+                for job in jobs
+            ],
+            client_l2,
+        )
+        if plan is None:
+            # 归一只是提升跨集键一致性的增益项，失败退回各集原键合并；
+            # 不写入项目 warnings，保持与串行版一致的用户可见口径。
+            logger.warning("跨集角色锚点归一失败，按各集原键合并项目注册表")
+
+    if plan is not None:
+        renames = plan.get("renames") or {}
+        renamed_anchors = plan.get("anchors") or {}
+        if renames:
+            # 基准集在归一前已入库，先收敛旧键，避免注册表同时留下 keep/drop。
+            apply_registry_renames(registry, renames)
+        review_known = apply_known_renames(frozen_known, renames)
+        for job in jobs:
+            job.episode_anchors = renamed_anchors.get(
+                job.video.id, job.episode_anchors
+            )
+            known = [] if job is base else review_known
+            job.l1_anchors = merge_anchor_libraries(job.episode_anchors, known) or None
+
+    # 按集号顺序合并；基准集的 appearance 已在前面写入，重复合并按
+    # (video_id, ep_no) 去重，不会膨胀。
+    for job in jobs:
+        merge_into_registry(registry, job.episode_anchors, job.video.id, job.ep)
+    return base, review_known
+
+
+def _run_episode_pipeline(
+    job: _EpisodeJob,
+    *,
+    client_l1,
+    client_l2,
+    scene_executor: ThreadPoolExecutor,
+    abort_event: threading.Event,
+    progress,
+    review_notes: dict[int, list[dict]] | None,
+) -> dict:
+    """Phase B/C：本集 L1 完成后立即在同一任务内跑 L2。"""
+
+    return analyze_mod.analyze_episode_layers(
+        job.video,
+        None,
+        ep_no=job.ep,
+        known_characters=None,
+        progress=progress,
+        review_gate=None,
+        review_notes=(review_notes or {}).get(job.video.id),
+        prebuilt_anchors=(job.episode_anchors, job.l1_anchors),
+        prebuilt_warnings=list(job.warnings),
+        client_l1=client_l1,
+        client_l2=client_l2,
+        skip_anchor_review=True,
+        l1_executor=scene_executor,
+        abort_event=abort_event,
+    )
+
+
+def _run_parallel_episodes(
+    jobs: list[_EpisodeJob],
+    *,
+    client_l1,
+    client_l2,
+    workers: int,
+    progress,
+    review_notes: dict[int, list[dict]] | None,
+) -> None:
+    """Phase B/C：全局场景池承担 L1 并发，集任务只做编排与等待。
+
+    集任务与场景子任务必须分池：若共用 8 个工作线程，前 8 个集任务会
+    占满线程后阻塞等待各自的场景子任务，形成死锁。场景池单独承担
+    GLOBAL_L1_WORKERS 的并发上限，集任务池只按在跑集数建线程。
+    """
+
+    abort_event = threading.Event()
+    scene_executor = ThreadPoolExecutor(
+        max_workers=workers, thread_name_prefix="l1-scene"
+    )
+    episode_executor = ThreadPoolExecutor(
+        max_workers=max(1, min(len(jobs), workers)),
+        thread_name_prefix="p2-episode",
+    )
+    futures = {
+        episode_executor.submit(
+            _run_episode_pipeline,
+            job,
+            client_l1=client_l1,
+            client_l2=client_l2,
+            scene_executor=scene_executor,
+            abort_event=abort_event,
+            progress=progress,
+            review_notes=review_notes,
+        ): job
+        for job in jobs
+    }
+    try:
+        for future in as_completed(futures):
+            job = futures[future]
+            job.layer = future.result()
+    except BaseException:
+        # 任何一集取消/失败都停止整项目：取消排队任务，等运行中的模型调用
+        # 结束；共享池关闭会让其它集在 run_l1 内转成 ReviewAborted，不再跑 L2。
+        abort_event.set()
+        for future in futures:
+            future.cancel()
+        scene_executor.shutdown(wait=True, cancel_futures=True)
+        episode_executor.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        scene_executor.shutdown(wait=True)
+        episode_executor.shutdown(wait=True)
+
+
 def analyze_project(
     project,
     db,
@@ -209,10 +477,12 @@ def analyze_project(
     review_gate=None,
     review_notes=None,
 ) -> dict:
-    """对项目逐集跑 L1/L2，再聚合 L3/L4；返回项目级汇总并落盘。
+    """对项目三阶段执行，再聚合 L3/L4；返回项目级汇总并落盘。
 
-    db 用于读取项目视频与补跑预处理；模型配置一律走 snapshot_session，
-    保证项目任务与单集任务一样被任务创建时的配置快照隔离。
+    阶段 A 串行建立基准集锚点、并行提取其余集并做跨集归一；阶段 B/C 在
+    全局场景池里并行跑各集 L1，任一本集 L1 完成立即跑 L2。db 用于读取项目
+    视频与补跑预处理；模型配置一律走 snapshot_session，保证项目任务与单集
+    任务一样被任务创建时的配置快照隔离。
     review_notes 为打回意见（video_id -> [{scene_id, note}]），按集透传给 L1。
     """
 
@@ -235,6 +505,9 @@ def analyze_project(
     if progress is not None:
         progress(ep_total=len(videos), phase="anchors", message="逐集拆解")
 
+    # 第一遍只做主线程的续跑判断与预处理；拆解任务留到锚点阶段之后。
+    records: list[_EpisodeJob | _ResumedEpisode | None] = [None] * len(videos)
+    pending: list[_EpisodeJob] = []
     for index, video in enumerate(videos, start=1):
         episode = _load_episode_safe(video)
         l2_path = analyze_mod._work_dir(video.id) / "cards" / "l2.json"
@@ -246,8 +519,8 @@ def analyze_project(
         if isinstance(resumed, dict) and (
             video.ep_no is None or resumed_ep == video.ep_no
         ):
-            # 续跑集不再重建锚点；用已落盘的非空锚点回填注册表，否则项目
-            # 中途崩溃重启后，后续集拿不到前面集已确定的角色键。
+            # 续跑集不参与 Phase A/B；用已落盘的非空锚点回填注册表，否则项目
+            # 中途崩溃重启后，待拆解集拿不到前面集已确定的角色键。
             cached_anchors = load_cached_anchors(video.id)
             if cached_anchors:
                 merge_into_registry(
@@ -256,8 +529,6 @@ def analyze_project(
                     video.id,
                     resumed_ep if resumed_ep is not None else (video.ep_no or index),
                 )
-            l2_cards.append(resumed)
-            l1_count += _l1_count(video.id)
             name_ep = (
                 resumed_ep
                 if isinstance(resumed_ep, int) and resumed_ep >= 1
@@ -266,33 +537,87 @@ def analyze_project(
             # 续跑不经过 analyze_episode_layers，历史 EP1 的 episodes.json
             # 也要在这里对齐，否则前端仍按旧 scene_id 查不到帧
             analyze_mod._apply_episode_number(video.id, name_ep)
-            resumed_names = _l1_character_names(video.id)
-            if resumed_names:
-                character_names[name_ep] = resumed_names
+            records[index - 1] = _ResumedEpisode(
+                index=index,
+                ep=name_ep,
+                card=resumed,
+                l1_count=_l1_count(video.id),
+                names=_l1_character_names(video.id),
+            )
             continue
 
         if episode is None:
             _ensure_preprocessed(video, db)
 
-        # 项目视频的 ep_no 才是报告集号；P1 产物里的 EP1 不能带到多集报告。
-        # 注册表角色作为已知锚点注入本集 L1：本集锚点提取不全时，前几集已
-        # 确定的角色键仍可用来认人，避免续集主角退化成别名。
-        layer = analyze_mod.analyze_episode_layers(
-            video,
-            snapshot_session,
-            ep_no=video.ep_no if video.ep_no is not None else index,
-            known_characters=load_known_characters(registry),
-            progress=progress,
-            review_gate=review_gate,
-            review_notes=(review_notes or {}).get(video.id),
+        job = _EpisodeJob(
+            index=index,
+            video=video,
+            ep=video.ep_no if video.ep_no is not None else index,
         )
-        if layer.get("anchors"):
-            merge_into_registry(
-                registry,
-                layer["anchors"],
-                video.id,
-                layer["ep"],
-            )
+        records[index - 1] = job
+        pending.append(job)
+
+    if pending:
+        workers = _l1_workers()
+        # 客户端与开关只在主线程解析；池线程只拿已构造好的客户端。
+        # 文本层先解析，与单集链路「配置缺失即 409」的顺序保持一致。
+        client_l2 = analyze_mod.LLMClient(
+            analyze_mod.resolve_layer(snapshot_session, "L2")
+        )
+        client_l1 = analyze_mod.LLMClient(
+            analyze_mod.resolve_layer(snapshot_session, "L1")
+        )
+        base, review_known = _prepare_anchor_inputs(
+            pending,
+            registry=registry,
+            client_l1=client_l1,
+            client_l2=client_l2,
+            workers=workers,
+            progress=progress,
+        )
+
+        # 锚点确认必须按集号顺序串行 drain：并行提取完成顺序不保证，
+        # 但人工确认卡片与串行版一样按集推进，Worker 的单个阻塞闸门才能复用。
+        if _anchor_review_enabled(snapshot_session) and review_gate is not None:
+            for job in pending:
+                known = [] if job is base else review_known
+                review_items = analyze_mod._review_anchor_items(
+                    job.l1_anchors, known, video_id=job.video.id
+                )
+                review_gate.request(
+                    {
+                        "kind": "anchors",
+                        "ep": job.ep,
+                        "message": f"Ep{job.ep} 锚点已生成，等待确认",
+                        "anchors": review_items,
+                    }
+                )
+                if progress is not None:
+                    progress(
+                        phase="anchors",
+                        message=f"Ep{job.ep} 锚点已确认（{len(review_items)} 个角色）",
+                        ep=job.ep,
+                    )
+
+        _run_parallel_episodes(
+            pending,
+            client_l1=client_l1,
+            client_l2=client_l2,
+            workers=workers,
+            progress=progress,
+            review_notes=review_notes,
+        )
+
+    # 结果按集号顺序归并，保证 errors/warnings/l2_cards 与串行版结构一致。
+    for record in records:
+        if isinstance(record, _ResumedEpisode):
+            l2_cards.append(record.card)
+            l1_count += record.l1_count
+            if record.names:
+                character_names[record.ep] = record.names
+            continue
+        assert isinstance(record, _EpisodeJob) and record.layer is not None
+        layer = record.layer
         errors.extend(layer["errors"])
         for warning in layer["warnings"]:
             # 单集链路的「L3/L4 已跳过」在多集下不成立，由本层改写逐集口径
@@ -300,7 +625,7 @@ def analyze_project(
                 continue
             warnings.append(warning)
 
-        episode_names = _l1_character_names(video.id)
+        episode_names = _l1_character_names(record.video.id)
         if episode_names:
             character_names[layer["ep"]] = episode_names
 

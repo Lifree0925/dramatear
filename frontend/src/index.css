@@ -47,6 +47,11 @@
   --color-rail-hover: #e5dfef;
   --color-rail-hover-foreground: #17151d;
   --color-glow: rgba(91, 69, 232, 0.16);
+  /* 灯台呼吸与跑光用的紫色系，硬编码 rgba 保证旧版 WebView2 也能渲染 */
+  --table-breathe-ring: rgba(91, 69, 232, 0.14);
+  --table-breathe-ring-strong: rgba(91, 69, 232, 0.28);
+  --table-breathe-glow-strong: rgba(91, 69, 232, 0.30);
+  --table-run-light: rgba(91, 69, 232, 0.5);
   --font-sans: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --font-mono: "Cascadia Code", "SFMono-Regular", "JetBrains Mono", Menlo, monospace;
 }
@@ -94,6 +99,10 @@
   --color-rail-hover: rgba(255, 255, 255, 0.06);
   --color-rail-hover-foreground: #ffffff;
   --color-glow: rgba(124, 103, 255, 0.2);
+  --table-breathe-ring: rgba(124, 103, 255, 0.16);
+  --table-breathe-ring-strong: rgba(124, 103, 255, 0.30);
+  --table-breathe-glow-strong: rgba(124, 103, 255, 0.32);
+  --table-run-light: rgba(124, 103, 255, 0.55);
 }
 
 @keyframes page-in {
@@ -102,18 +111,356 @@
 }
 
 @keyframes table-in {
-  from { opacity: 0; transform: translateY(8px) scale(0.992); }
+  from { opacity: 0; transform: rotateX(6deg) translateY(18px) translateZ(-50px) scale(0.985); }
   to { opacity: 1; transform: none; }
 }
 
 @keyframes card-in {
-  from { opacity: 0; transform: translateY(7px); }
+  from {
+    opacity: 0;
+    transform: rotateX(10deg) translateY(26px) translateZ(-70px) scale(0.97);
+  }
   to { opacity: 1; transform: none; }
 }
+
+/* 2.5D 场景：整个台面随指针微转（--scene-rx/--scene-ry 由 JS 写入） */
+.workbench-scene {
+  transform: rotateX(var(--scene-rx, 0deg)) rotateY(var(--scene-ry, 0deg));
+  transform-style: preserve-3d;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 卡片局部倾斜：静止时按位姿（--pose-*，由工作台按环绕位置注入）斜立在台面上，
+   hover 时转正并浮起，离开后慢速回到位姿（transition-duration 差异）。 */
+.tilt-card {
+  position: relative;
+  transform: rotateX(var(--tilt-rx, var(--pose-rx, 0deg))) rotateY(var(--tilt-ry, var(--pose-ry, 0deg))) translateZ(var(--pose-z, 0px));
+  transform-style: preserve-3d;
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+/* 背板面：在卡片平面后方 14px，倾斜时露出的侧边就是面板厚度 */
+.tilt-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--color-panel2);
+  border: 1px solid var(--color-border-strong);
+  transform: translateZ(-14px);
+  pointer-events: none;
+}
+
+.tilt-card:hover {
+  transform: rotateX(var(--tilt-rx, 0deg)) rotateY(var(--tilt-ry, 0deg)) translateZ(calc(var(--pose-z, 0px) + 18px));
+  transition-duration: 180ms;
+}
+
+/* 桌面投影：卡片像浮在灯台面上，影子落在斜下方 */
+.card-floor-shadow {
+  position: absolute;
+  left: 50%;
+  bottom: -16px;
+  width: 78%;
+  height: 16px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: radial-gradient(ellipse at center, rgba(23, 21, 29, 0.26), transparent 70%);
+  filter: blur(5px);
+  pointer-events: none;
+}
+
+.dark .card-floor-shadow {
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.55), transparent 70%);
+}
+
+.dark .tilt-card::before {
+  background: var(--color-panel);
+}
+
+/* 受光层：按位姿方向照亮朝中央灯台的一面，另一侧落暗角，形成真实光照 */
+.card-light {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      120% 90% at var(--light-x, 50%) var(--light-y, 0%),
+      var(--light-color, rgba(255, 255, 255, 0.22)),
+      transparent 55%
+    ),
+    linear-gradient(
+      to var(--shade-dir, bottom right),
+      transparent 48%,
+      var(--shade-color, rgba(23, 21, 29, 0.12))
+    );
+  z-index: 1;
+}
+
+/* 镜面高光：hover 时跟随指针的亮斑，只在浮起后显现 */
+.card-glare {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  background: radial-gradient(
+    180px 180px at var(--glare-x, 50%) var(--glare-y, 50%),
+    rgba(255, 255, 255, 0.22),
+    transparent 70%
+  );
+  transition: opacity 180ms ease-out;
+}
+
+.tilt-card:hover .card-glare {
+  opacity: 1;
+}
+
+.dark .card-light {
+  background:
+    radial-gradient(
+      120% 90% at var(--light-x, 50%) var(--light-y, 0%),
+      rgba(255, 255, 255, 0.13),
+      transparent 55%
+    ),
+    linear-gradient(
+      to var(--shade-dir, bottom right),
+      transparent 55%,
+      rgba(0, 0, 0, 0.24)
+    );
+}
+
+.dark .card-glare {
+  background: radial-gradient(
+    180px 180px at var(--glare-x, 50%) var(--glare-y, 50%),
+    rgba(255, 255, 255, 0.12),
+    transparent 70%
+  );
+}
+
+/* 高清显示器造型：黑色外框包住屏幕，支架柱 + 椭圆底座让主卡像一台实体显示器 */
+.monitor {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border-radius: 22px;
+}
+
+/* 显示器的厚度由 monitor-frame 的背板承担，外层背板去掉，避免倾斜时
+   露出与圆角不贴合的矩形角。 */
+.monitor.tilt-card::before {
+  display: none;
+}
+
+/* Chromium 对 preserve-3d 元素内部的命中测试有缺陷：主卡在 3D 上下文里
+   时按钮点击会落空。主卡自身的前倾/平移不依赖 preserve-3d，改为 flat
+   后点击恢复，立体感由位姿与阴影承担。 */
+.monitor.tilt-card {
+  transform-style: flat;
+}
+
+.monitor .monitor-frame {
+  transform-style: flat;
+}
+
+/* 显示器 hover 保留位姿：只做轻微浮起，不做转正与跟随倾斜，
+   拖拽偏移（--drag-*）叠加在变换末尾，松开后回弹由 transition 完成。 */
+.monitor.tilt-card {
+  transform: rotateX(var(--tilt-rx, var(--pose-rx, 0deg))) rotateY(var(--tilt-ry, var(--pose-ry, 0deg))) translateZ(var(--pose-z, 0px)) translate(var(--drag-x, 0px), var(--drag-y, 0px));
+}
+
+.monitor.tilt-card.dragging {
+  transition: transform 0s;
+  cursor: grabbing;
+}
+
+/* 主卡 hover 不做位移（浮起会让按钮在动画中移动，点击点错位），
+   改为阴影加深反馈 */
+.tilt-card-keep-pose:hover {
+  transform: rotateX(var(--tilt-rx, var(--pose-rx, 0deg))) rotateY(var(--tilt-ry, var(--pose-ry, 0deg))) translateZ(var(--pose-z, 0px)) translate(var(--drag-x, 0px), var(--drag-y, 0px));
+}
+
+.monitor.tilt-card-keep-pose:hover .monitor-frame {
+  box-shadow:
+    0 42px 90px -32px rgba(23, 21, 29, 0.68),
+    0 12px 30px -12px rgba(23, 21, 29, 0.46),
+    0 1px 0 rgba(255, 255, 255, 0.16) inset;
+}
+
+.dark .monitor.tilt-card-keep-pose:hover .monitor-frame {
+  box-shadow:
+    0 42px 90px -30px rgba(0, 0, 0, 0.92),
+    0 1px 0 rgba(255, 255, 255, 0.12) inset,
+    0 0 0 1px rgba(124, 103, 255, 0.40),
+    0 0 34px -4px rgba(124, 103, 255, 0.45);
+}
+
+.monitor-frame {
+  position: relative;
+  width: 100%;
+  padding: 7px;
+  border-radius: 22px;
+  background:
+    /* 屏幕玻璃斜向反光，悬浮感的关键一层 */
+    linear-gradient(
+      115deg,
+      rgba(255, 255, 255, 0.10) 0%,
+      rgba(255, 255, 255, 0.04) 28%,
+      transparent 46%
+    ),
+    linear-gradient(
+      180deg,
+      #26232e 0%,
+      #17151d 18%,
+      #141219 100%
+    );
+  box-shadow:
+    0 34px 80px -30px rgba(23, 21, 29, 0.60),
+    0 10px 26px -12px rgba(23, 21, 29, 0.40),
+    0 1px 0 rgba(255, 255, 255, 0.14) inset;
+  transform-style: preserve-3d;
+}
+
+/* 显示器外壳的后背：倾斜时露出机体厚度 */
+.monitor-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: #0e0c13;
+  transform: translateZ(-18px);
+  pointer-events: none;
+}
+
+.dark .monitor-frame::before {
+  background: #0a0810;
+}
+
+.dark .monitor-frame {
+  background:
+    linear-gradient(
+      115deg,
+      rgba(255, 255, 255, 0.10) 0%,
+      rgba(255, 255, 255, 0.03) 28%,
+      transparent 46%
+    ),
+    linear-gradient(
+      180deg,
+      #4a3e72 0%,
+      #322b4e 18%,
+      #262040 100%
+    );
+  box-shadow:
+    0 34px 80px -26px rgba(0, 0, 0, 0.85),
+    0 1px 0 rgba(255, 255, 255, 0.16) inset,
+    0 0 0 1px rgba(124, 103, 255, 0.28),
+    0 0 24px -6px rgba(124, 103, 255, 0.35);
+}
+
+/* 拖拽手柄：右下角低调常驻，按住它才能拖动显示器 */
+.monitor-drag-handle {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  color: var(--color-muted);
+  background: var(--color-panel);
+  cursor: grab;
+  opacity: 0.55;
+  transition: opacity 160ms ease-out, background-color 160ms ease-out, color 160ms ease-out;
+  z-index: 3;
+}
+
+.monitor-drag-handle:hover {
+  opacity: 1;
+  color: var(--color-text);
+  background: var(--color-panel2);
+}
+
+.monitor-drag-handle:active {
+  cursor: grabbing;
+}
+
+/* 悬浮屏落地投影：影子在屏幕斜下方，随前倾位姿自然落在桌面上 */
+.monitor::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 74%;
+  height: 26px;
+  margin-top: 6px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: radial-gradient(ellipse at center, rgba(23, 21, 29, 0.30), transparent 70%);
+  filter: blur(7px);
+  pointer-events: none;
+}
+
+.dark .monitor::after {
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.6), transparent 70%);
+}
+
 
 @keyframes now-pulse {
   0%, 100% { opacity: 0.55; }
   50% { opacity: 1; }
+}
+
+/* 灯台呼吸：拆解运行时灯台的光缓慢起伏，停跑即静止 */
+@keyframes table-breathe {
+  0%, 100% {
+    box-shadow:
+      0 24px 60px -34px var(--color-glow),
+      0 2px 10px -6px rgba(20, 18, 23, 0.22),
+      0 0 0 1px var(--table-breathe-ring),
+      0 1px 0 rgba(255, 255, 255, 0.9) inset;
+  }
+  50% {
+    box-shadow:
+      0 30px 84px -30px var(--table-breathe-glow-strong),
+      0 2px 10px -6px rgba(20, 18, 23, 0.22),
+      0 0 0 1px var(--table-breathe-ring-strong),
+      0 1px 0 rgba(255, 255, 255, 0.9) inset;
+  }
+}
+
+/* 台面跑光：运行中一道受光带沿台面顶部扫过，像胶片机在工作 */
+@keyframes table-run-light {
+  from { transform: translateX(-130%); }
+  to { transform: translateX(230%); }
+}
+
+/* 进度条流光：光带扫过已完成的进度段 */
+@keyframes progress-sheen {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(500%); }
+}
+
+/* 深色底上呼吸光的边缘高光更暗，避免白边过曝 */
+@keyframes table-breathe-dark {
+  0%, 100% {
+    box-shadow:
+      0 24px 70px -30px rgba(0, 0, 0, 0.8),
+      0 0 0 1px var(--table-breathe-ring),
+      0 1px 0 rgba(255, 255, 255, 0.05) inset;
+  }
+  50% {
+    box-shadow:
+      0 30px 84px -26px var(--table-breathe-glow-strong),
+      0 0 0 1px var(--table-breathe-ring-strong),
+      0 1px 0 rgba(255, 255, 255, 0.06) inset;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -121,6 +468,10 @@
   .animate-table-in { animation: table-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
   .animate-card-in { animation: card-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
   .animate-now-pulse { animation: now-pulse 2.4s ease-in-out infinite; }
+  .light-table-running { animation: table-breathe 6.4s ease-in-out infinite; }
+  .dark .light-table-running { animation-name: table-breathe-dark; }
+  .light-table-running::after { animation: table-run-light 5.2s ease-in-out infinite; }
+  .animate-progress-sheen { animation: progress-sheen 2.4s ease-in-out infinite; }
 }
 
 html, body, #root {
@@ -144,13 +495,22 @@ body {
 }
 
 ::selection {
-  background: color-mix(in oklab, var(--color-accent) 26%, transparent);
+  background: rgba(91, 69, 232, 0.22);
   color: var(--color-text);
+}
+
+.dark ::selection {
+  background: rgba(124, 103, 255, 0.28);
 }
 
 input,
 textarea {
   caret-color: var(--color-accent);
+}
+
+/* WebView2 / Edge 会在密码框内叠加原生显隐按钮，与 SecretInput 自绘的眼睛重复 */
+input[type="password"]::-ms-reveal {
+  display: none;
 }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -169,6 +529,12 @@ textarea {
   background: var(--color-surface);
   border: 1px solid var(--color-frame);
   border-radius: 16px;
+  /* 台面受光：顶部一条高光带，让台面看起来是一块被照亮的实体 */
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.55),
+    rgba(255, 255, 255, 0) 16%
+  );
   box-shadow:
     0 24px 60px -34px var(--color-glow),
     0 2px 10px -6px rgba(20, 18, 23, 0.22),
@@ -176,9 +542,40 @@ textarea {
 }
 
 .dark .light-table {
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.07),
+    rgba(255, 255, 255, 0) 16%
+  );
+}
+
+.dark .light-table {
   box-shadow:
     0 24px 70px -30px rgba(0, 0, 0, 0.8),
     0 1px 0 rgba(255, 255, 255, 0.04) inset;
+}
+
+/* 运行中的台面跑光带：静态样式由 no-preference 媒体查询整体提供，
+   避免 reduced-motion 下留下悬空的光条。跑光范围收在台面内，不依赖
+   overflow 裁剪（overflow 非 visible 会压平 preserve-3d 侧面）。 */
+@media (prefers-reduced-motion: no-preference) {
+  .light-table-running::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 30%;
+    height: 2px;
+    border-radius: 999px;
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      var(--table-run-light),
+      transparent
+    );
+    opacity: 0.7;
+  }
 }
 
 /* 报告正文：沿用页面色板，保持长文可读性。 */

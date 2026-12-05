@@ -382,6 +382,7 @@ def test_analyze_project_routes_notes_to_matching_video(
         progress=None,
         review_gate=None,
         review_notes=None,
+        **kwargs,
     ):
         calls[video.id] = review_notes
         return {

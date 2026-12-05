@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 from sqlalchemy.orm import Session
 
-from app.llm.resolve import EndpointConfig
+from app.llm.resolve import EndpointConfig, resolve_layer
+from app.models.model_service import ModelService
 from app.models.settings import ModelSettings
 
 _SETTINGS_ID = 1
@@ -23,17 +24,43 @@ def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _expand_overrides(db: Session, overrides: dict) -> dict:
+    """把 {service_id} 引用展开成完整三件套，执行期只认快照。
+
+    服务行不存在时删除该层，让任务按默认槽运行；保留引用会让执行期
+    再次查库，违背快照隔离。
+    """
+    expanded: dict = {}
+    for key, item in overrides.items():
+        if not isinstance(item, dict):
+            expanded[key] = copy.deepcopy(item)
+            continue
+        service_id = item.get("service_id")
+        if isinstance(service_id, int) and not isinstance(service_id, bool):
+            service = db.get(ModelService, service_id)
+            if service is None:
+                continue
+            expanded[key] = {
+                "base_url": _text(service.base_url),
+                "api_key": _text(service.api_key),
+                "model_name": _text(service.model_name),
+            }
+            continue
+        expanded[key] = copy.deepcopy(item)
+    return expanded
+
+
 def capture_model_snapshot(db: Session) -> dict:
     """读取当前模型配置并返回可 JSON 序列化的快照。"""
     row = db.get(ModelSettings, _SETTINGS_ID)
     overrides = row.layer_overrides if row is not None else None
+    raw_overrides = overrides if isinstance(overrides, dict) else {}
 
     return {
         "base_url": _text(row.default_base_url) if row is not None else "",
         "api_key": _text(row.default_api_key) if row is not None else "",
         "model_name": _text(row.default_model_name) if row is not None else "",
-        # 深拷贝：快照不能再引用设置行的可变 JSON 对象
-        "layer_overrides": copy.deepcopy(overrides if isinstance(overrides, dict) else {}),
+        "layer_overrides": _expand_overrides(db, raw_overrides),
         # 锚点确认开关属于任务执行语义，和模型配置一样按任务创建时固化，
         # 避免跑到一半改设置导致同一任务前后集行为不一致。
         "anchor_review": bool(getattr(row, "anchor_review", False))
@@ -93,3 +120,18 @@ class SnapshotSettingsSession:
         if entity is ModelSettings and ident in (None, _SETTINGS_ID):
             return self._row
         return None
+
+
+MODEL_LAYERS = ("L1", "L2", "L3", "L4")
+
+
+def resolve_snapshot_models(snapshot: dict | None) -> dict[str, str]:
+    """按任务快照解析各层实际模型名，供项目落库追溯。
+
+    必须读快照而不是当前 settings：任务执行期只认创建时配置，事后改设置
+    不能改变「这份产物是谁拆的」。
+    """
+    session = SnapshotSettingsSession(snapshot)
+    return {
+        layer: resolve_layer(session, layer).model_name for layer in MODEL_LAYERS
+    }

@@ -20,6 +20,9 @@ export interface NotificationEvent {
   meta: string;
   to: string;
   tone: string;
+  /** 有归属的事件按项目收拢；系统通知与报告事件保持平铺。 */
+  projectId?: number;
+  projectTitle?: string;
 }
 
 export interface NotificationExtra {
@@ -102,19 +105,29 @@ export function buildNotifications(
   projects: ProjectSummary[],
   extra?: NotificationExtra,
 ): NotificationEvent[] {
+  const projectTitleById = new Map(
+    projects.map((project) => [project.id, project.title]),
+  );
   const events: NotificationEvent[] = [
-    ...tasks.map((task) => ({
-      // id 必须带 stage：任务阶段变化是新消息，不能被之前清除的旧 id 吞掉
-      id: `task-${task.id}-${task.stage}`,
-      time: task.updated_at ?? task.created_at,
-      label: task.video_title,
-      meta: task.stage_label,
-      to:
-        task.stage === "awaiting_report_review"
-          ? `/tasks/${task.id}/review`
-          : `/tasks/${task.id}`,
-      tone: TASK_EVENT_TONE[task.stage] ?? "var(--color-accent)",
-    })),
+    ...tasks.map((task) => {
+      // 项目不在列表里（刚被删除或列表未刷新）时宁可不归组，也不显示空标题的父行
+      const projectTitle =
+        task.project_id != null ? projectTitleById.get(task.project_id) : undefined;
+      return {
+        // id 必须带 stage：任务阶段变化是新消息，不能被之前清除的旧 id 吞掉
+        id: `task-${task.id}-${task.stage}`,
+        time: task.updated_at ?? task.created_at,
+        label: task.video_title,
+        meta: task.stage_label,
+        to:
+          task.stage === "awaiting_report_review"
+            ? `/tasks/${task.id}/review`
+            : `/tasks/${task.id}`,
+        tone: TASK_EVENT_TONE[task.stage] ?? "var(--color-accent)",
+        projectId: projectTitle ? task.project_id ?? undefined : undefined,
+        projectTitle,
+      };
+    }),
     ...approved.map((show) => ({
       id: `show-${show.id}`,
       time: show.created_at,
@@ -138,6 +151,8 @@ export function buildNotifications(
       meta: "新建项目",
       to: `/projects/${project.id}`,
       tone: "var(--color-info)",
+      projectId: project.id,
+      projectTitle: project.title,
     })),
   ];
 

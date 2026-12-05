@@ -1,7 +1,7 @@
 /** 任务详情：概览、锚点确认与产物入口；产物点开后收进浮层查看。 */
 
 import { useMemo, useState } from "react";
-import { ArrowLeft, FileQuestion } from "lucide-react";
+import { ArrowLeft, FileQuestion, FileText, House } from "lucide-react";
 import { Link, Navigate, useParams } from "react-router-dom";
 import { useProjectVideoIndex } from "../api/projects";
 import { ApiError } from "../api/client";
@@ -11,6 +11,7 @@ import {
   type TaskDetail,
 } from "../api/artifacts";
 import { PageShell } from "../components/PageShell";
+import { ShowReportDialog } from "../components/ShowReportDialog";
 import {
   DetailSkeleton,
   EmptyState,
@@ -28,6 +29,7 @@ export default function TaskDetailPage() {
   const validId = Number.isInteger(taskId) && taskId > 0;
   const detailQuery = useTaskDetail(taskId, validId);
   const detail = detailQuery.data;
+  const [reportOpen, setReportOpen] = useState(false);
   const { projectByVideoId } = useProjectVideoIndex();
   const videoId = detail?.video_id;
   const projectId = detail?.project_id ?? (videoId != null ? projectByVideoId.get(videoId) : undefined);
@@ -51,6 +53,21 @@ export default function TaskDetailPage() {
     </Button>
   );
 
+  const homeButton = (
+    <Button variant="ghost" size="sm" asChild aria-label="回到主页">
+      <Link to="/">
+        <House />
+      </Link>
+    </Button>
+  );
+
+  const headerLeading = (
+    <>
+      {backButton}
+      {homeButton}
+    </>
+  );
+
   if (detailQuery.error instanceof ApiError && detailQuery.error.status === 409) {
     const data = detailQuery.error.detail as { show_id?: number } | undefined;
     if (data?.show_id) return <Navigate to={`/reports/${data.show_id}`} replace />;
@@ -58,7 +75,7 @@ export default function TaskDetailPage() {
 
   if (notFound) {
     return (
-      <PageShell title="任务详情" leading={backButton}>
+      <PageShell title="任务详情" leading={headerLeading}>
         <EmptyState
           icon={FileQuestion}
           title="任务不存在"
@@ -74,7 +91,7 @@ export default function TaskDetailPage() {
 
   if (detailQuery.isPending) {
     return (
-      <PageShell title="任务详情" leading={backButton}>
+      <PageShell title="任务详情" leading={headerLeading}>
         <DetailSkeleton />
       </PageShell>
     );
@@ -82,7 +99,7 @@ export default function TaskDetailPage() {
 
   if (detailQuery.isError || !detail) {
     return (
-      <PageShell title="任务详情" leading={backButton}>
+      <PageShell title="任务详情" leading={headerLeading}>
         <div className="space-y-4">
           <ErrorNotice
             message={
@@ -102,13 +119,35 @@ export default function TaskDetailPage() {
   }
 
   return (
-    <PageShell
-      title="任务详情"
-      leading={backButton}
-      description={`任务 #${detail.id}`}
-    >
-      <TaskDetailBody detail={detail} />
-    </PageShell>
+    <>
+      <PageShell
+        title="任务详情"
+        leading={headerLeading}
+        description={`任务 #${detail.id}`}
+        actions={
+          detail.show_id != null ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setReportOpen(true)}
+            >
+              <FileText />
+              拆解报告
+            </Button>
+          ) : undefined
+        }
+      >
+        <TaskDetailBody detail={detail} />
+      </PageShell>
+      {detail.show_id != null && (
+        <ShowReportDialog
+          showId={detail.show_id}
+          open={reportOpen}
+          onOpenChange={setReportOpen}
+        />
+      )}
+    </>
   );
 }
 

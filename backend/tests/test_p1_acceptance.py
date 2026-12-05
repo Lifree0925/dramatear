@@ -402,8 +402,10 @@ def test_b6_no_asr_config_degrades_with_isolated_data_dir(
     assert episodes_path.is_file()
     assert json.loads(episodes_path.read_text(encoding="utf-8")) == result
     assert len(result["scenes"]) == 1
-    assert len(result["scenes"][0]["frames"]) == 5
-    for name in result["scenes"][0]["frames"]:
+    names = result["scenes"][0]["frames"]
+    assert len(names) == 6, "低字幕 5 帧 + 开场联系表"
+    assert names[-1] == "ep1_hook_sheet.jpg"
+    for name in names:
         assert (data_dir / "work" / "9001" / "frames" / name).is_file()
 
 
@@ -613,12 +615,13 @@ def test_d10_episodes_schema_integrated(asr_server, monkeypatch, tmp_path: Path,
     assert scene["end"] == pytest.approx(10.0)
     assert scene["subtitle"] == ["完整", "结束"]
     assert scene["asr_text"] == "完整 结束"
-    assert len(scene["frames"]) == 4
+    assert len(scene["frames"]) == 5, "普通场景 4 帧 + 开场联系表"
+    assert scene["frames"][-1] == "ep1_hook_sheet.jpg"
 
     episodes_path = data_dir / "work" / "9100" / "episodes.json"
     assert json.loads(episodes_path.read_text(encoding="utf-8")) == result
     rows = _pil_jpegs(data_dir / "work" / "9100" / "frames")
-    assert len(rows) == 4
+    assert len(rows) == 5
     assert all(row["format"] == "JPEG" and row["width"] > 0 for row in rows)
 
 

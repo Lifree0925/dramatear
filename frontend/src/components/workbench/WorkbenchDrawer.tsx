@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useQuery } from "@tanstack/react-query";
@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   Bell,
   CheckCircle2,
+  ChevronRight,
   Cpu,
   Database,
   HardDrive,
@@ -15,12 +16,12 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { Tag } from "../Tag";
 import { APP_VERSION } from "../../lib/version";
 import { getJson } from "../../api/client";
 import { useModelSettings } from "../../api/settings";
 import type { ProjectSummary } from "../../api/projects";
-import type { ShowListItem } from "../../api/reports";
 import type { Task } from "../../api/tasks";
 import {
   PROJECT_LABEL,
@@ -30,12 +31,11 @@ import {
   type ReviewItem,
 } from "./workbench-data";
 
-export type DrawerKind = "review" | "projects" | "library" | "activity" | "system";
+export type DrawerKind = "review" | "projects" | "activity" | "system";
 
 const TITLES: Record<DrawerKind, string> = {
   review: "待审核",
   projects: "项目",
-  library: "爆款库",
   activity: "消息提醒",
   system: "本机状态",
 };
@@ -45,22 +45,35 @@ function DrawerRow({
   title,
   meta,
   trailing,
+  compact = false,
 }: {
   to: string;
-  title: string;
+  title?: string;
   meta: ReactNode;
   trailing?: ReactNode;
+  /** 组内子消息与父级同名，省掉标题行只留事件信息 */
+  compact?: boolean;
 }) {
   return (
     <Link
       to={to}
-      className="group flex items-start gap-3 rounded-lg px-2.5 py-3 transition-colors hover:bg-(--color-panel) focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none"
+      className={cn(
+        "group flex gap-3 rounded-lg px-2.5 transition-colors hover:bg-(--color-panel) focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none",
+        compact ? "items-center py-2" : "items-start py-3",
+      )}
     >
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] leading-snug font-medium">
-          {title}
-        </span>
-        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-(--color-muted)">
+        {!compact && title && (
+          <span className="block truncate text-[13px] leading-snug font-medium">
+            {title}
+          </span>
+        )}
+        <span
+          className={cn(
+            "flex flex-wrap items-center gap-x-2 gap-y-1 text-(--color-muted)",
+            compact ? "text-[12px]" : "mt-1 text-[10px]",
+          )}
+        >
           {meta}
         </span>
       </span>
@@ -68,7 +81,10 @@ function DrawerRow({
       <ArrowUpRight
         size={14}
         aria-hidden="true"
-        className="mt-0.5 shrink-0 text-(--color-muted) opacity-0 transition-opacity group-hover:opacity-100"
+        className={cn(
+          "shrink-0 text-(--color-muted) opacity-0 transition-opacity group-hover:opacity-100",
+          compact ? "mt-0" : "mt-0.5",
+        )}
       />
     </Link>
   );
@@ -186,58 +202,152 @@ function ProjectList({
   );
 }
 
-function LibraryList({ shows }: { shows: ShowListItem[] }) {
-  if (shows.length === 0) {
-    return <EmptyState icon={<Inbox size={20} />} label="爆款库还是空的" />;
-  }
+function notificationMeta(event: NotificationEvent) {
   return (
-    <div className="space-y-0.5">
-      {shows.map((show) => (
-        <DrawerRow
-          key={show.id}
-          to={`/reports/${show.id}`}
-          title={show.title}
-          meta={
-            <>
-              {show.engines.slice(0, 1).map((engine) => (
-                <Tag key={engine} tone="accent">
-                  {engine}
-                </Tag>
-              ))}
-              {show.partial && <Tag tone="warning">单集样本</Tag>}
-              <span className="font-mono tabular-nums">{shortTime(show.created_at)}</span>
-            </>
-          }
-        />
-      ))}
-    </div>
+    <>
+      <span
+        className="inline-block size-1.5 rounded-full"
+        style={{ background: event.tone }}
+        aria-hidden="true"
+      />
+      <span>{event.meta}</span>
+      <span className="font-mono tabular-nums">{shortTime(event.time)}</span>
+    </>
   );
 }
 
+interface ProjectNotificationGroup {
+  projectId: number;
+  title: string;
+  events: NotificationEvent[];
+}
+
+type NotificationTimelineItem =
+  | { kind: "group"; key: string; time: string; group: ProjectNotificationGroup }
+  | { kind: "event"; key: string; time: string; event: NotificationEvent };
+
 function NotificationList({ events }: { events: NotificationEvent[] }) {
+  // 默认全部收起；事件按项目收拢后，父行保持与抽屉一致的点击展开习惯
+  const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+
   if (events.length === 0) {
     return <EmptyState icon={<Bell size={20} />} label="暂无消息" />;
   }
+
+  const groups = new Map<number, ProjectNotificationGroup>();
+  const standalone: NotificationEvent[] = [];
+  for (const event of events) {
+    if (event.projectId !== undefined && event.projectTitle) {
+      const group = groups.get(event.projectId);
+      if (group) {
+        group.events.push(event);
+      } else {
+        groups.set(event.projectId, {
+          projectId: event.projectId,
+          title: event.projectTitle,
+          events: [event],
+        });
+      }
+    } else {
+      standalone.push(event);
+    }
+  }
+
+  // 项目组和独立消息共用一条时间轴，最新的系统通知不会被折叠组压到列表底部
+  const timeline: NotificationTimelineItem[] = [
+    ...[...groups.values()].map((group) => ({
+      kind: "group" as const,
+      key: `project-${group.projectId}`,
+      time: group.events[0].time,
+      group,
+    })),
+    ...standalone.map((event) => ({
+      kind: "event" as const,
+      key: event.id,
+      time: event.time,
+      event,
+    })),
+  ].sort((a, b) => b.time.localeCompare(a.time));
+
+  const toggleGroup = (projectId: number) => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(projectId)) next.delete(projectId);
+      else next.add(projectId);
+      return next;
+    });
+  };
+
   return (
     <div className="space-y-0.5">
-      {events.map((event) => (
-        <DrawerRow
-          key={event.id}
-          to={event.to}
-          title={event.label}
-          meta={
-            <>
-              <span
-                className="inline-block size-1.5 rounded-full"
-                style={{ background: event.tone }}
+      {timeline.map((item) => {
+        if (item.kind === "event") {
+          return (
+            <DrawerRow
+              key={item.key}
+              to={item.event.to}
+              title={item.event.label}
+              meta={notificationMeta(item.event)}
+            />
+          );
+        }
+
+        const { group } = item;
+        const open = expanded.has(group.projectId);
+        const latest = group.events[0];
+        const panelId = `notification-group-${group.projectId}`;
+        return (
+          <div key={item.key}>
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-controls={panelId}
+              onClick={() => toggleGroup(group.projectId)}
+              className="flex w-full items-start gap-2 rounded-lg px-2.5 py-3 text-left transition-colors hover:bg-(--color-panel) focus-visible:ring-2 focus-visible:ring-(--color-accent)/35 focus-visible:outline-none"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[13px] leading-snug font-medium">
+                  {group.title}
+                </span>
+                <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-(--color-muted)">
+                  <span
+                    className="inline-block size-1.5 rounded-full"
+                    style={{ background: latest.tone }}
+                    aria-hidden="true"
+                  />
+                  <span>{group.events.length} 条消息</span>
+                  <span className="font-mono tabular-nums">
+                    {shortTime(latest.time)}
+                  </span>
+                </span>
+              </span>
+              <ChevronRight
+                size={14}
                 aria-hidden="true"
+                className={cn(
+                  "mt-0.5 shrink-0 text-(--color-muted) transition-transform duration-200",
+                  open && "rotate-90",
+                )}
               />
-              <span>{event.meta}</span>
-              <span className="font-mono tabular-nums">{shortTime(event.time)}</span>
-            </>
-          }
-        />
-      ))}
+            </button>
+            {open && (
+              <div
+                id={panelId}
+                className="ml-3 space-y-0.5 border-l border-(--color-border) pl-1.5"
+              >
+                {group.events.map((event) => (
+                  <DrawerRow
+                    key={event.id}
+                    to={event.to}
+                    meta={notificationMeta(event)}
+                    compact
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -338,7 +448,6 @@ export function WorkbenchDrawer({
   reviewItems,
   projects,
   tasks,
-  approved,
   notifications,
   onClearNotifications,
   running,
@@ -351,7 +460,6 @@ export function WorkbenchDrawer({
   reviewItems: ReviewItem[];
   projects: ProjectSummary[];
   tasks: Task[];
-  approved: ShowListItem[];
   notifications: NotificationEvent[];
   onClearNotifications: () => void;
   running: number;
@@ -367,11 +475,9 @@ export function WorkbenchDrawer({
       ? reviewItems.length
       : kind === "projects"
         ? projects.length
-        : kind === "library"
-          ? approved.length
-          : kind === "activity"
-            ? notifications.length
-            : undefined;
+        : kind === "activity"
+          ? notifications.length
+          : undefined;
 
   return (
     <DialogPrimitive.Root open onOpenChange={(open) => !open && onClose()}>
@@ -412,7 +518,6 @@ export function WorkbenchDrawer({
                 {kind === "projects" && (
                   <ProjectList projects={projects} tasks={tasks} />
                 )}
-                {kind === "library" && <LibraryList shows={approved} />}
                 {kind === "activity" && (
                   <NotificationList events={notifications} />
                 )}
@@ -423,9 +528,7 @@ export function WorkbenchDrawer({
             )}
           </div>
 
-          {(kind === "projects" ||
-            kind === "library" ||
-            kind === "activity") && (
+          {(kind === "projects" || kind === "activity") && (
             <footer className="flex shrink-0 items-center gap-2 border-t border-(--color-border) px-4 py-3">
               {kind === "projects" ? (
                 <Button
@@ -438,10 +541,6 @@ export function WorkbenchDrawer({
                 >
                   <Plus />
                   新建项目
-                </Button>
-              ) : kind === "library" ? (
-                <Button variant="outline" className="flex-1" asChild>
-                  <Link to="/library">打开爆款库</Link>
                 </Button>
               ) : (
                 <Button

@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -234,14 +234,59 @@ class VictoryBeat(StrictCard):
     evidence: EvidenceRef
 
 
+# ArcCard 的四个账本字段；漂移修复时逐项处理
+ARC_LIST_KEYS = ("debts", "info_gaps", "villain_escalations", "victory_rhythm")
+
+
 class ArcCard(StrictCard):
     """L3 弧卡；单集素材下只保留可证实的账本，标 partial。"""
+
+    model_config = ConfigDict(extra="forbid")
 
     debts: list[DebtItem] = Field(default_factory=list)
     info_gaps: list[InfoGap] = Field(default_factory=list)
     villain_escalations: list[VillainEscalation] = Field(default_factory=list)
     victory_rhythm: list[VictoryBeat] = Field(default_factory=list)
     partial: bool = Field(default=False, description="单集样本的降级弧卡标记")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _repair_common_drift(cls, value: Any) -> Any:
+        # 快速模型常见的结构漂移：包一层外壳、dict 写成单对象、null/字符串
+        # 污染列表字段。逐项修复比整单丢弃更划算，字段语义由子项校验兜底。
+        if isinstance(value, dict):
+            if len(value) == 1:
+                only_key, only_value = next(iter(value.items()))
+                if only_key.lower() in ("arccard", "arc_card") and isinstance(only_value, dict):
+                    value = only_value
+            for key in ARC_LIST_KEYS:
+                raw = value.get(key)
+                if raw is None:
+                    value[key] = []
+                elif isinstance(raw, dict):
+                    value[key] = [raw]
+                elif isinstance(raw, (str, int, float, bool)):
+                    # 无法结构化的内容直接丢弃，保留其余账本
+                    value.pop(key, None)
+            # victory_rhythm 的 evidence 是嵌套结构（ep/t/frames），模型常
+            # 简化成描述字符串：这样的条目无法定位证据，整条丢弃。
+            # 构造参数里的模型实例与缺 evidence 的条目交给子项校验，不在此过滤。
+            beats = value.get("victory_rhythm")
+            if isinstance(beats, list):
+                kept: list[Any] = []
+                for item in beats:
+                    if isinstance(item, BaseModel):
+                        kept.append(item)
+                    elif isinstance(item, dict):
+                        evidence = item.get("evidence")
+                        if evidence is None or isinstance(evidence, dict):
+                            # 缺 evidence 留给子项校验报缺失；字符串 evidence 无法
+                            # 定位证据，整条丢弃
+                            kept.append(item)
+                value["victory_rhythm"] = kept
+            if not isinstance(value.get("partial"), bool):
+                value["partial"] = False
+        return value
 
 
 class EngineMatch(StrictCard):
@@ -302,6 +347,35 @@ class ShowCard(StrictCard):
     )
     borrow_checklist: list[BorrowItem] = Field(default_factory=list)
     partial: bool = Field(default=False, description="单集样本的降级全剧卡标记")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _repair_common_drift(cls, value: Any) -> Any:
+        # 与 ArcCard 相同的宽容策略：外壳解包、缺失对象字段回默认、
+        # 污染列表逐项丢弃；partial 非布尔按 False 处理。
+        if isinstance(value, dict):
+            if len(value) == 1:
+                only_key, only_value = next(iter(value.items()))
+                if only_key.lower() in ("showcard", "show_card") and isinstance(only_value, dict):
+                    value = only_value
+            ha = value.get("hook_analysis")
+            if ha is None or isinstance(ha, (str, int, float, bool, list)):
+                # 缺失或被模型写坏的 hook_analysis 回默认；dict 与模型实例保留
+                value["hook_analysis"] = {"per_episode": [], "intensity_curve_note": ""}
+            hd = value.get("hook_distribution")
+            if hd is None or isinstance(hd, (str, int, float, bool, list)):
+                value["hook_distribution"] = {}
+            for key in ("engines", "borrow_checklist"):
+                raw = value.get(key)
+                if raw is None:
+                    value[key] = []
+                elif isinstance(raw, dict):
+                    value[key] = [raw]
+                elif isinstance(raw, (str, int, float, bool)):
+                    value.pop(key, None)
+            if not isinstance(value.get("partial"), bool):
+                value["partial"] = False
+        return value
 
     @field_validator("hook_distribution")
     @classmethod

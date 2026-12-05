@@ -23,8 +23,6 @@ class Settings(BaseSettings):
     auth_token: str = ""
     # sidecar 模式：启动时自动执行数据库迁移
     migrate_on_start: bool = False
-    # L1 场景视觉调用的并发度；GLM 并发限制宽松，4 路实测稳定
-    l1_concurrency: int = 4
     # 榜单源由用户按需配置，未配置时报告简介回退元数据描述
     ranking_api_base: str = Field(
         default="", validation_alias="DT_RANKING_API"

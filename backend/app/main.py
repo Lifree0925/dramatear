@@ -34,6 +34,7 @@ from app.api import (
     analyze as analyze_api,
     artifacts as artifacts_api,
     health,
+    model_services as model_services_api,
     preprocess as preprocess_api,
     projects as projects_api,
     reports as reports_api,
@@ -137,6 +138,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(settings_api.router)
+    app.include_router(model_services_api.router)
     app.include_router(preprocess_api.router)
     app.include_router(analyze_api.router)
     app.include_router(projects_api.router)

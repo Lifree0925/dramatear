@@ -56,7 +56,7 @@ export function AppRail({
       <Link
         to="/"
         aria-label="DramaTear 工作台"
-        className="flex size-9 items-center justify-center rounded-[10px] bg-white shadow-sm ring-1 ring-(--color-rail-border) transition-shadow hover:shadow-md focus-visible:ring-2 focus-visible:ring-(--color-rail-active)/60 focus-visible:outline-none"
+        className="flex size-9 items-center justify-center rounded-[10px] transition-transform hover:scale-105 focus-visible:ring-2 focus-visible:ring-(--color-rail-active)/60 focus-visible:outline-none"
       >
         <BrandMark size={22} />
       </Link>
@@ -73,12 +73,7 @@ export function AppRail({
 
       <div className="mt-auto flex flex-col items-center gap-1.5">
         <span className="mb-1 h-px w-6 bg-(--color-rail-border)" aria-hidden="true" />
-        <ThemeToggle
-          theme={theme}
-          onToggle={onToggleTheme}
-          rail
-          side="right"
-        />
+        <ThemeToggle theme={theme} onToggle={onToggleTheme} rail />
         <RailLink
           item={settingsNav}
           active={isNavActive(pathname, settingsNav.to)}

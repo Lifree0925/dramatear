@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 from collections.abc import Callable
 from contextlib import closing
@@ -15,6 +16,24 @@ INSTALL_CHOICE_NAME = "data-location-choice.txt"
 _DB_NAME = "dramatear.db"
 _EXCLUDED = {POINTER_NAME, INSTALL_CHOICE_NAME, "backend.lock", "backend.lock.guard", _DB_NAME,
              f"{_DB_NAME}-wal", f"{_DB_NAME}-shm", f"{_DB_NAME}-journal"}
+
+
+def _install_choice_paths(bootstrap: Path) -> list[Path]:
+    # 安装器会同时写 bootstrap 与安装目录；frozen sidecar 的 exe 目录就是安装目录。
+    paths = [bootstrap / INSTALL_CHOICE_NAME]
+    executable_choice = Path(sys.executable).parent / INSTALL_CHOICE_NAME
+    if executable_choice != paths[0]:
+        paths.append(executable_choice)
+    return paths
+
+
+def _clear_install_choices(bootstrap: Path) -> None:
+    for path in _install_choice_paths(bootstrap):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            # 安装目录可能不允许用户态进程删除；残留内容与本次 active 相同，不应阻断启动。
+            print(f"[storage] 无法删除安装器选择文件 {path}: {exc}", flush=True)
 
 
 def storage_state(bootstrap: Path) -> dict:
@@ -38,9 +57,11 @@ def storage_state(bootstrap: Path) -> dict:
         result = {"active_path": str(bootstrap), "pending_path": None, "error": None}
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return {"active_path": str(bootstrap), "pending_path": None, "error": f"无法读取数据目录设置：{exc}"}
-    choice_path = bootstrap / INSTALL_CHOICE_NAME
+    choice_path = next(
+        (path for path in _install_choice_paths(bootstrap) if path.is_file()), None
+    )
     try:
-        if choice_path.is_file():
+        if choice_path is not None:
             target = Path(choice_path.read_text(encoding="utf-16").strip())
             if not target.is_absolute():
                 raise ValueError("安装器选择的数据目录必须是绝对路径")
@@ -130,7 +151,7 @@ def migrate_pending_storage(
     active_locks = [source_lock]
     pending = state["pending_path"]
     if not pending:
-        (bootstrap / INSTALL_CHOICE_NAME).unlink(missing_ok=True)
+        _clear_install_choices(bootstrap)
         print(f"[storage] no pending migration; active_path={source}", flush=True)
         return source, active_locks
 
@@ -154,7 +175,7 @@ def migrate_pending_storage(
             # 同卷发布目录；目标若在复制期间有新文件，rmdir 会拒绝，原址仍可使用。
             staging.rename(target)
         _write_state(bootstrap, {"active_path": str(target), "pending_path": None, "error": None})
-        (bootstrap / INSTALL_CHOICE_NAME).unlink(missing_ok=True)
+        _clear_install_choices(bootstrap)
         print(f"[storage] migrated to {target}", flush=True)
     except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
         if target_lock is not None:

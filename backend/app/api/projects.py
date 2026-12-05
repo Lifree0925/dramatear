@@ -68,6 +68,8 @@ def _project_detail(db: Session, project: Project) -> dict:
         "id": project.id,
         "title": project.title,
         "status": project.status,
+        # 成功拆解后记录的实际分层模型；历史项目为空，前端按无记录处理
+        "analyzed_models": project.analyzed_models,
         "videos": [_video_item(video) for video in videos],
         "created_at": project.created_at,
     }

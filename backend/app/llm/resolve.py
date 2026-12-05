@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
+from app.models.model_service import ModelService
 from app.models.settings import ModelSettings
 
 _SETTINGS_ID = 1
@@ -53,6 +54,17 @@ def resolve_layer(db: Session, layer: str) -> EndpointConfig:
     if isinstance(overrides, dict):
         override = overrides.get(layer)
         if isinstance(override, dict):
+            service_id = override.get("service_id")
+            if isinstance(service_id, int) and not isinstance(service_id, bool):
+                service = db.get(ModelService, service_id)
+                if service is not None:
+                    # 服务行自身保证三件套完整，不能再与默认槽拼字段
+                    return EndpointConfig(
+                        base_url=_text(service.base_url),
+                        api_key=_text(service.api_key),
+                        model_name=_text(service.model_name),
+                    )
+                return defaults
             return EndpointConfig(
                 base_url=_text(override.get("base_url")) or defaults.base_url,
                 api_key=_text(override.get("api_key")) or defaults.api_key,

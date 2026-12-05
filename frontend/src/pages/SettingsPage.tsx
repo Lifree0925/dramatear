@@ -17,8 +17,12 @@ import {
   ChevronDown,
   ChevronRight,
   Cpu,
+  Pencil,
+  Plus,
   RefreshCw,
   Save,
+  Trash2,
+  Wifi,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -30,6 +34,15 @@ import {
   type ModelSettings,
   type ModelSettingsPayload,
 } from "../api/settings";
+import {
+  useCreateModelService,
+  useDeleteModelService,
+  useModelServices,
+  useSetDefaultModelService,
+  useTestModelService,
+  useUpdateModelService,
+  type ModelService,
+} from "../api/modelServices";
 import { EndpointFields, type EndpointValue } from "../components/EndpointFields";
 import { Field, SecretInput } from "../components/Field";
 import { PageShell } from "../components/PageShell";
@@ -51,13 +64,6 @@ import { errorMessage } from "../lib/format";
 import { publishUpdateNotice } from "../lib/notifications";
 import { APP_VERSION } from "../lib/version";
 import { StorageSettings } from "../components/StorageSettings";
-
-const MODEL_PRESETS = [
-  "glm-5.3-flash",
-  "glm-5.3-flashx",
-  "glm-5.3",
-  "glm-5-turbo",
-] as const;
 
 const SERVICE_PRESETS = [
   {
@@ -88,8 +94,6 @@ const SERVICE_PRESETS = [
 ] as const;
 
 const TEXT_LAYER_KEYS = ["L2", "L3", "L4"] as const;
-
-const LAYER_PRESET_LIST_ID = "layer-model-presets";
 
 const SELECT_CLASS =
   "h-8 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25";
@@ -209,45 +213,102 @@ function keyPlaceholder(hasApiKey: boolean | undefined, emptyHint = "输入 API 
   return hasApiKey ? "已配置，留空保持不变" : emptyHint;
 }
 
+/** 层下拉值：服务引用用 id 字符串，旧三件套保留原模型名。 */
+function layerSelection(endpoint: EndpointSettings | undefined): string {
+  if (endpoint?.service_id != null) return String(endpoint.service_id);
+  return endpoint?.model_name ?? "";
+}
+
 function layerDrafts(settings: ModelSettings): LayerDrafts {
   const { L1, L2, L3, L4 } = settings.layer_overrides;
   return {
-    visual: L1?.model_name ?? "",
+    visual: layerSelection(L1),
     // 历史配置可能只写过 L3/L4，按 L2→L3→L4 取首个非空值，避免文本槽位显示为空
-    text: L2?.model_name || L3?.model_name || L4?.model_name || "",
+    text:
+      layerSelection(L2) ||
+      layerSelection(L3) ||
+      layerSelection(L4) ||
+      "",
   };
 }
 
-/** 每层只编辑模型名；Base URL 沿用该层已保存值，Key 留空由后端沿用。 */
-function layerOverride(
+function findService(
+  services: ModelService[],
+  value: string,
+): ModelService | undefined {
+  return services.find((service) => String(service.id) === value);
+}
+
+/** 旧三件套路径：Base URL 沿用该层已保存值，Key 留空由后端沿用。 */
+function legacyLayerOverride(
   settings: ModelSettings,
   modelName: string,
   saved: EndpointSettings | undefined,
 ): EndpointPayload {
   return {
-    // 新覆盖层沿用主服务商地址；Key 无法回读，留空由后端沿用该层旧值
     base_url: saved?.base_url ?? settings.default_model.base_url,
     api_key: "",
     model_name: modelName,
   };
 }
 
+function serviceLayerOverride(serviceId: number): EndpointPayload {
+  // service_id 形态下后端会丢弃其余三件套字段，这里留空避免双源漂移
+  return {
+    base_url: "",
+    api_key: "",
+    model_name: "",
+    service_id: serviceId,
+  };
+}
+
+/** 服务列表未加载时仍能凭已保存的 service_id 认出服务引用。 */
+function referencedServiceId(
+  value: string,
+  saved: (EndpointSettings | undefined)[],
+): number | null {
+  const matched = saved.find(
+    (endpoint) =>
+      endpoint?.service_id != null && String(endpoint.service_id) === value,
+  );
+  return matched?.service_id ?? null;
+}
+
 function buildLayerOverrides(
   settings: ModelSettings,
+  services: ModelService[],
   drafts: LayerDrafts,
 ): Record<string, EndpointPayload> {
   const overrides: Record<string, EndpointPayload> = {};
 
   const visual = drafts.visual.trim();
   if (visual) {
-    overrides.L1 = layerOverride(settings, visual, settings.layer_overrides.L1);
+    const service = findService(services, visual);
+    const referenced =
+      service?.id ??
+      referencedServiceId(visual, [settings.layer_overrides.L1]);
+    overrides.L1 =
+      referenced !== null
+        ? serviceLayerOverride(referenced)
+        : legacyLayerOverride(settings, visual, settings.layer_overrides.L1);
   }
 
   const text = drafts.text.trim();
   if (text) {
-    // 两个槽位管理四层：L2–L4 同步同一个模型名
+    const service = findService(services, text);
+    const referenced =
+      service?.id ??
+      referencedServiceId(text, [
+        settings.layer_overrides.L2,
+        settings.layer_overrides.L3,
+        settings.layer_overrides.L4,
+      ]);
+    // 两个槽位管理四层：L2–L4 同步同一个模型名或同一个服务引用
     for (const key of TEXT_LAYER_KEYS) {
-      overrides[key] = layerOverride(settings, text, settings.layer_overrides[key]);
+      overrides[key] =
+        referenced !== null
+          ? serviceLayerOverride(referenced)
+          : legacyLayerOverride(settings, text, settings.layer_overrides[key]);
     }
   }
 
@@ -255,28 +316,38 @@ function buildLayerOverrides(
   return overrides;
 }
 
+function defaultModelValue(
+  settings: ModelSettings,
+  services: ModelService[],
+): EndpointValue {
+  const service = services.find((item) => item.is_default);
+  if (service) {
+    // 默认服务是主槽位的真实来源；Key 留空由后端沿用已同步的值
+    return { baseUrl: service.base_url, apiKey: "", modelName: service.model_name };
+  }
+  return fromEndpoint(settings.default_model);
+}
+
 function buildPayload(
   settings: ModelSettings,
-  primary: EndpointValue,
+  defaultModel: EndpointValue,
   asr: EndpointValue,
   layers: LayerDrafts,
   anchorReview: boolean,
+  services: ModelService[],
 ): ModelSettingsPayload {
   return {
-    default_model: toPayload(primary),
+    default_model: toPayload(defaultModel),
     asr: toPayload(asr),
-    layer_overrides: buildLayerOverrides(settings, layers),
+    layer_overrides: buildLayerOverrides(settings, services, layers),
     anchor_review: anchorReview,
   };
 }
 
-function presetValue(modelName: string): string {
-  const value = modelName.trim();
-  return MODEL_PRESETS.some((preset) => preset === value) ? value : "";
-}
-
 /** 按已保存的 Base URL 反推服务类型；匹配不上时视为自定义。 */
-function matchServicePreset(endpoint: EndpointSettings): string {
+function matchServicePreset(
+  endpoint: Pick<EndpointSettings, "base_url" | "model_name">,
+): string {
   const baseUrl = endpoint.base_url.trim().replace(/\/+$/, "");
   if (!baseUrl) return endpoint.model_name.trim() ? "custom" : "";
   const matched = SERVICE_PRESETS.find(
@@ -413,160 +484,557 @@ interface ModelSettingsFormProps {
   onSubmit: (payload: ModelSettingsPayload) => void;
 }
 
+interface ServiceDraft {
+  preset: string;
+  baseUrl: string;
+  modelName: string;
+  apiKey: string;
+}
+
+const EMPTY_SERVICE_DRAFT: ServiceDraft = {
+  preset: "",
+  baseUrl: "",
+  modelName: "",
+  apiKey: "",
+};
+
+type Feedback = { kind: "success" | "error"; text: string } | null;
+
 function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps) {
-  const [primary, setPrimary] = useState<EndpointValue>(() =>
-    fromEndpoint(settings.default_model),
-  );
   const [asr, setAsr] = useState<EndpointValue>(() => fromEndpoint(settings.asr));
   const [layers, setLayers] = useState<LayerDrafts>(() => layerDrafts(settings));
   const [anchorReview, setAnchorReview] = useState(settings.anchor_review);
-  const [servicePreset, setServicePreset] = useState(() =>
-    matchServicePreset(settings.default_model),
-  );
+  const [asrOpen, setAsrOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(true);
+  const [serviceFormOpen, setServiceFormOpen] = useState(false);
+  const [editingServiceId, setEditingServiceId] = useState<number | null>(null);
+  const [serviceDraft, setServiceDraft] =
+    useState<ServiceDraft>(EMPTY_SERVICE_DRAFT);
+  const [serviceFormError, setServiceFormError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<Feedback>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ModelService | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const asrContentId = useId();
   const advancedContentId = useId();
+  const feedbackTimer = useRef<number | null>(null);
+
+  const servicesQuery = useModelServices();
+  const services = servicesQuery.data ?? [];
+  const defaultService = services.find((service) => service.is_default);
+  const createService = useCreateModelService();
+  const updateService = useUpdateModelService();
+  const testService = useTestModelService();
+  const setDefaultService = useSetDefaultModelService();
+  const removeService = useDeleteModelService();
+
+  const showFeedback = (kind: "success" | "error", text: string) => {
+    setFeedback({ kind, text });
+    if (feedbackTimer.current !== null) {
+      window.clearTimeout(feedbackTimer.current);
+    }
+    feedbackTimer.current = window.setTimeout(() => {
+      setFeedback(null);
+      feedbackTimer.current = null;
+    }, 4000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimer.current !== null) {
+        window.clearTimeout(feedbackTimer.current);
+      }
+    };
+  }, []);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    onSubmit(buildPayload(settings, primary, asr, layers, anchorReview));
+    onSubmit(
+      buildPayload(
+        settings,
+        defaultModelValue(settings, services),
+        asr,
+        layers,
+        anchorReview,
+        services,
+      ),
+    );
+  };
+
+  const openCreateService = () => {
+    setEditingServiceId(null);
+    setServiceDraft({ ...EMPTY_SERVICE_DRAFT });
+    setServiceFormError(null);
+    setServiceFormOpen(true);
+  };
+
+  const openEditService = (service: ModelService) => {
+    setEditingServiceId(service.id);
+    setServiceDraft({
+      preset: matchServicePreset(service),
+      baseUrl: service.base_url,
+      modelName: service.model_name,
+      apiKey: "",
+    });
+    setServiceFormError(null);
+    setServiceFormOpen(true);
+  };
+
+  const closeServiceForm = () => {
+    setEditingServiceId(null);
+    setServiceDraft({ ...EMPTY_SERVICE_DRAFT });
+    setServiceFormError(null);
+    setServiceFormOpen(false);
   };
 
   const handleServicePreset = (id: string) => {
-    setServicePreset(id);
+    setServiceDraft((current) => ({ ...current, preset: id }));
     const preset = SERVICE_PRESETS.find((item) => item.id === id);
     // 自定义保留当前填写内容，其余预设直接覆盖 Base URL 与模型名
     if (!preset || preset.id === "custom") return;
-    setPrimary((current) => ({
+    setServiceDraft((current) => ({
       ...current,
+      preset: id,
       baseUrl: preset.baseUrl,
       modelName: preset.model,
     }));
   };
+
+  const handleSaveService = () => {
+    const baseUrl = serviceDraft.baseUrl.trim();
+    const modelName = serviceDraft.modelName.trim();
+    const apiKey = serviceDraft.apiKey.trim();
+    if (!baseUrl) {
+      setServiceFormError("请填写 Base URL");
+      return;
+    }
+    if (!modelName) {
+      setServiceFormError("请填写模型名");
+      return;
+    }
+    if (editingServiceId === null && !apiKey) {
+      setServiceFormError("请填写 API Key");
+      return;
+    }
+    setServiceFormError(null);
+
+    if (editingServiceId === null) {
+      createService.mutate(
+        { base_url: baseUrl, api_key: apiKey, model_name: modelName },
+        {
+          onSuccess: (result) => {
+            if (!result.ok) {
+              setServiceFormError(result.error ?? "连接失败");
+              return;
+            }
+            closeServiceForm();
+            showFeedback("success", "连接成功，已保存");
+          },
+          onError: (saveError) =>
+            setServiceFormError(errorMessage(saveError)),
+        },
+      );
+      return;
+    }
+
+    updateService.mutate(
+      {
+        id: editingServiceId,
+        payload: {
+          base_url: baseUrl,
+          model_name: modelName,
+          api_key: apiKey || undefined,
+        },
+      },
+      {
+        onSuccess: (result) => {
+          if (!result.ok) {
+            setServiceFormError(result.error ?? "保存失败");
+            return;
+          }
+          closeServiceForm();
+          if (result.verified) {
+            showFeedback("success", "已保存，连接验证通过");
+          } else {
+            showFeedback(
+              "error",
+              `已保存，但连接失败：${result.error ?? "请检查配置"}`,
+            );
+          }
+        },
+        onError: (saveError) =>
+          setServiceFormError(errorMessage(saveError)),
+      },
+    );
+  };
+
+  const handleTestService = (service: ModelService) => {
+    testService.mutate(service.id, {
+      onSuccess: (result) => {
+        if (result.ok) {
+          showFeedback("success", `连接成功 · ${result.latency_ms ?? 0} ms`);
+          return;
+        }
+        showFeedback("error", result.error ?? "连接失败");
+      },
+      onError: (testError) =>
+        showFeedback("error", errorMessage(testError)),
+    });
+  };
+
+  const handleSetDefault = (service: ModelService) => {
+    setDefaultService.mutate(service.id, {
+      onSuccess: () =>
+        showFeedback("success", `已将 ${service.model_name} 设为默认`),
+      onError: (defaultError) =>
+        showFeedback("error", errorMessage(defaultError)),
+    });
+  };
+
+  const requestDelete = (service: ModelService) => {
+    setDeleteError(null);
+    setDeleteTarget(service);
+  };
+
+  const confirmDelete = () => {
+    const target = deleteTarget;
+    if (target === null) return;
+    removeService.mutate(target.id, {
+      onSuccess: () => {
+        const removed = String(target.id);
+        setLayers((current) => ({
+          visual: current.visual === removed ? "" : current.visual,
+          text: current.text === removed ? "" : current.text,
+        }));
+        setDeleteTarget(null);
+        showFeedback("success", "已删除模型服务");
+      },
+      onError: (removeError) => setDeleteError(errorMessage(removeError)),
+    });
+  };
+
+  const mainModelName =
+    defaultService?.model_name || settings.default_model.model_name || "未配置";
+  const mainHasKey =
+    defaultService?.has_api_key ?? settings.default_model.has_api_key;
+  const serviceFormPending = createService.isPending || updateService.isPending;
+  const canSaveService =
+    serviceDraft.baseUrl.trim() !== "" &&
+    serviceDraft.modelName.trim() !== "" &&
+    (editingServiceId !== null || serviceDraft.apiKey.trim() !== "");
+  const visualLegacy =
+    layers.visual !== "" && findService(services, layers.visual) === undefined
+      ? layers.visual
+      : "";
+  const textLegacy =
+    layers.text !== "" && findService(services, layers.text) === undefined
+      ? layers.text
+      : "";
 
   return (
     <form id="model-settings-form" onSubmit={handleSubmit} className="space-y-4">
       {error !== undefined && <ErrorNotice message={error} />}
 
       <section className="space-y-3">
-        <div className="flex items-center gap-2">
-          <h3 className="text-sm font-medium">主服务商</h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-medium">模型服务</h3>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={openCreateService}
+          >
+            <Plus />
+            新增
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-(--color-muted)">
+          <span>主模型</span>
+          <span className="truncate font-mono text-(--color-text)">
+            {mainModelName}
+          </span>
           <Badge
             variant="secondary"
             className={
-              settings.default_model.has_api_key
-                ? "text-(--color-success)"
-                : "text-(--color-muted)"
+              mainHasKey ? "text-(--color-success)" : "text-(--color-muted)"
             }
           >
-            {settings.default_model.has_api_key ? "已配置 Key" : "未配置 Key"}
+            {mainHasKey ? "已配置 Key" : "未配置 Key"}
           </Badge>
         </div>
 
-        <Field label="服务类型" htmlFor="service-preset">
-          <select
-            id="service-preset"
-            value={servicePreset}
-            onChange={(event) => handleServicePreset(event.target.value)}
-            className={`${SELECT_CLASS} w-full`}
+        {feedback !== null && (
+          <p
+            role={feedback.kind === "error" ? "alert" : "status"}
+            className={`text-[11px] break-words ${
+              feedback.kind === "error"
+                ? "text-(--color-danger)"
+                : "text-(--color-success)"
+            }`}
           >
-            <option value="">选择服务类型</option>
-            {SERVICE_PRESETS.map((preset) => (
-              <option key={preset.id} value={preset.id}>
-                {preset.label}
-              </option>
-            ))}
-          </select>
-        </Field>
+            {feedback.text}
+          </p>
+        )}
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="sm:col-span-2">
-            <Field label="Base URL" htmlFor="primary-base-url">
-              <Input
-                id="primary-base-url"
-                value={primary.baseUrl}
-                onChange={(event) =>
-                  setPrimary({ ...primary, baseUrl: event.target.value })
-                }
-                placeholder="https://open.bigmodel.cn/api/paas/v4"
-                autoComplete="url"
-                spellCheck={false}
-              />
-            </Field>
-          </div>
-          <Field label="API Key" htmlFor="primary-api-key">
-            <SecretInput
-              id="primary-api-key"
-              value={primary.apiKey}
-              onChange={(event) =>
-                setPrimary({ ...primary, apiKey: event.target.value })
+        {serviceFormOpen && (
+          <div
+            className="space-y-3 rounded-lg border border-(--color-border) p-3"
+            onKeyDown={(event) => {
+              // 服务表单嵌在设置总表单里，回车不能触发外层保存
+              if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+                event.preventDefault();
+                handleSaveService();
               }
-              placeholder={keyPlaceholder(settings.default_model.has_api_key)}
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </Field>
-          <Field label="模型名" htmlFor="primary-model-name">
-            <div className="flex gap-2">
-              <Input
-                id="primary-model-name"
-                value={primary.modelName}
-                onChange={(event) =>
-                  setPrimary({ ...primary, modelName: event.target.value })
-                }
-                placeholder="glm-5.3-flash"
-                autoComplete="off"
-                spellCheck={false}
-              />
+            }}
+          >
+            <Field label="服务类型" htmlFor="service-preset">
               <select
-                aria-label="模型名预设"
-                value={presetValue(primary.modelName)}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  if (value) setPrimary({ ...primary, modelName: value });
-                }}
-                className={`${SELECT_CLASS} shrink-0`}
+                id="service-preset"
+                value={serviceDraft.preset}
+                onChange={(event) => handleServicePreset(event.target.value)}
+                className={`${SELECT_CLASS} w-full`}
               >
-                <option value="">预设</option>
-                {MODEL_PRESETS.map((preset) => (
-                  <option key={preset} value={preset}>
-                    {preset}
+                <option value="">选择服务类型</option>
+                {SERVICE_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label}
                   </option>
                 ))}
               </select>
+            </Field>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <Field label="Base URL" htmlFor="service-base-url">
+                  <Input
+                    id="service-base-url"
+                    value={serviceDraft.baseUrl}
+                    onChange={(event) =>
+                      setServiceDraft({
+                        ...serviceDraft,
+                        baseUrl: event.target.value,
+                      })
+                    }
+                    placeholder="https://open.bigmodel.cn/api/paas/v4"
+                    autoComplete="url"
+                    spellCheck={false}
+                    className="font-mono"
+                  />
+                </Field>
+              </div>
+              <Field label="模型名" htmlFor="service-model-name">
+                <Input
+                  id="service-model-name"
+                  value={serviceDraft.modelName}
+                  onChange={(event) =>
+                    setServiceDraft({
+                      ...serviceDraft,
+                      modelName: event.target.value,
+                    })
+                  }
+                  placeholder="glm-5.3-flash"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </Field>
+              <Field label="API Key" htmlFor="service-api-key">
+                <SecretInput
+                  id="service-api-key"
+                  value={serviceDraft.apiKey}
+                  onChange={(event) =>
+                    setServiceDraft({
+                      ...serviceDraft,
+                      apiKey: event.target.value,
+                    })
+                  }
+                  placeholder={
+                    editingServiceId === null ? "输入 API Key" : "留空不修改"
+                  }
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </Field>
             </div>
-          </Field>
-        </div>
+
+            {serviceFormError !== null && (
+              <ErrorNotice message={serviceFormError} />
+            )}
+
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={serviceFormPending}
+                onClick={closeServiceForm}
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={serviceFormPending || !canSaveService}
+                onClick={handleSaveService}
+              >
+                {serviceFormPending ? <Spinner /> : <Check />}
+                {serviceFormPending ? "测试中…" : "保存并测试"}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {servicesQuery.isError ? (
+          <ErrorNotice
+            message={errorMessage(servicesQuery.error)}
+            onRetry={() => void servicesQuery.refetch()}
+          />
+        ) : servicesQuery.isLoading ? (
+          <div className="flex items-center gap-2 text-xs text-(--color-muted)">
+            <Spinner size={14} />
+            读取模型服务…
+          </div>
+        ) : services.length === 0 ? (
+          <p className="text-xs text-(--color-muted)">还没有模型服务</p>
+        ) : (
+          <ul className="space-y-2">
+            {services.map((service) => {
+              const testing =
+                testService.isPending && testService.variables === service.id;
+              return (
+                <li
+                  key={service.id}
+                  className="rounded-lg border border-(--color-border) px-3 py-2.5"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="truncate text-sm font-medium">
+                      {service.model_name}
+                    </span>
+                    {service.is_default && (
+                      <Badge variant="secondary">默认</Badge>
+                    )}
+                    <Badge
+                      variant="secondary"
+                      className={
+                        service.is_verified
+                          ? "text-(--color-success)"
+                          : "text-(--color-warning)"
+                      }
+                    >
+                      {service.is_verified ? "已验证" : "未验证"}
+                    </Badge>
+                    <div className="ml-auto flex shrink-0 items-center gap-1">
+                      {!service.is_default && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={setDefaultService.isPending}
+                          onClick={() => handleSetDefault(service)}
+                        >
+                          设为默认
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={testing}
+                        onClick={() => handleTestService(service)}
+                      >
+                        {testing ? <Spinner size={12} /> : <Wifi />}
+                        {testing ? "测试中" : "测试"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`编辑 ${service.model_name}`}
+                        onClick={() => openEditService(service)}
+                      >
+                        <Pencil />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        aria-label={`删除 ${service.model_name}`}
+                        className="text-(--color-muted) hover:bg-(--color-danger-soft) hover:text-(--color-danger)"
+                        onClick={() => requestDelete(service)}
+                      >
+                        <Trash2 />
+                        删除
+                      </Button>
+                    </div>
+                  </div>
+                  <p
+                    className="mt-1 truncate font-mono text-[11px] text-(--color-muted)"
+                    title={service.base_url}
+                  >
+                    {service.base_url}
+                  </p>
+                  {!service.is_verified && service.last_test_error && (
+                    <p className="mt-1 text-[11px] break-words text-(--color-warning)">
+                      {service.last_test_error}
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+
       </section>
 
       <Separator />
 
       <section className="space-y-3">
-        <div className="flex items-center gap-2">
-          <h3 className="text-sm font-medium">ASR 服务</h3>
-          <Badge
-            variant="secondary"
-            className={
-              settings.asr.has_api_key
-                ? "text-(--color-success)"
-                : "text-(--color-muted)"
-            }
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-medium">ASR 服务</h3>
+            <Badge
+              variant="secondary"
+              className={
+                settings.asr.has_api_key
+                  ? "text-(--color-success)"
+                  : "text-(--color-muted)"
+              }
+            >
+              {settings.asr.has_api_key ? "已配置 Key" : "默认复用主服务商"}
+            </Badge>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => setAsrOpen((value) => !value)}
+            aria-expanded={asrOpen}
+            aria-controls={asrContentId}
+            aria-label={asrOpen ? "收起 ASR 服务设置" : "展开 ASR 服务设置"}
+            className="text-(--color-muted)"
           >
-            {settings.asr.has_api_key ? "已配置 Key" : "默认复用主服务商"}
-          </Badge>
+            <ChevronDown
+              className={`transition-transform ${asrOpen ? "rotate-180" : ""}`}
+            />
+          </Button>
         </div>
-        <EndpointFields
-          idPrefix="asr"
-          value={asr}
-          onChange={setAsr}
-          placeholders={{
-            baseUrl: "留空复用主服务商",
-            modelName: "留空复用主服务商",
-          }}
-          apiKeyPlaceholder={keyPlaceholder(
-            settings.asr.has_api_key,
-            "留空复用主服务商",
-          )}
-        />
+        {asrOpen && (
+          <div id={asrContentId}>
+            <EndpointFields
+              idPrefix="asr"
+              value={asr}
+              onChange={setAsr}
+              placeholders={{
+                baseUrl: "留空复用主服务商",
+                modelName: "留空复用主服务商",
+              }}
+              apiKeyPlaceholder={keyPlaceholder(
+                settings.asr.has_api_key,
+                "留空复用主服务商",
+              )}
+            />
+          </div>
+        )}
       </section>
 
       <Separator />
@@ -599,30 +1067,44 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
           <div id={advancedContentId} className="mt-3 space-y-3">
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="L1 视觉模型" htmlFor="layer-l1">
-                <Input
+                <select
                   id="layer-l1"
-                  list={LAYER_PRESET_LIST_ID}
                   value={layers.visual}
                   onChange={(event) =>
                     setLayers({ ...layers, visual: event.target.value })
                   }
-                  placeholder="默认同主服务商"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
+                  className={`${SELECT_CLASS} w-full`}
+                >
+                  <option value="">沿用主模型</option>
+                  {services.map((service) => (
+                    <option key={service.id} value={String(service.id)}>
+                      {service.model_name}
+                    </option>
+                  ))}
+                  {visualLegacy !== "" && (
+                    <option value={visualLegacy}>{visualLegacy}</option>
+                  )}
+                </select>
               </Field>
               <Field label="L2-L4 文本模型" htmlFor="layer-text">
-                <Input
+                <select
                   id="layer-text"
-                  list={LAYER_PRESET_LIST_ID}
                   value={layers.text}
                   onChange={(event) =>
                     setLayers({ ...layers, text: event.target.value })
                   }
-                  placeholder="默认同主服务商"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
+                  className={`${SELECT_CLASS} w-full`}
+                >
+                  <option value="">沿用主模型</option>
+                  {services.map((service) => (
+                    <option key={service.id} value={String(service.id)}>
+                      {service.model_name}
+                    </option>
+                  ))}
+                  {textLegacy !== "" && (
+                    <option value={textLegacy}>{textLegacy}</option>
+                  )}
+                </select>
               </Field>
             </div>
             <div className="flex items-center justify-between gap-3">
@@ -638,13 +1120,43 @@ function ModelSettingsForm({ settings, error, onSubmit }: ModelSettingsFormProps
             </div>
           </div>
         )}
-
-        <datalist id={LAYER_PRESET_LIST_ID}>
-          {MODEL_PRESETS.map((preset) => (
-            <option key={preset} value={preset} />
-          ))}
-        </datalist>
       </section>
+
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }
+        }}
+      >
+        <DialogContent showCloseButton={false} className="sm:max-w-sm">
+          <DialogTitle>删除模型服务</DialogTitle>
+          <DialogDescription>
+            确定删除「{deleteTarget?.model_name}」？引用该服务的分层覆盖会回落主模型。
+          </DialogDescription>
+          {deleteError !== null && <ErrorNotice message={deleteError} />}
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDeleteTarget(null)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={removeService.isPending}
+              onClick={confirmDelete}
+            >
+              {removeService.isPending ? <Spinner /> : <Trash2 />}
+              删除
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </form>
   );
 }
@@ -878,7 +1390,7 @@ export default function SettingsPage() {
       <SettingsDialog
         open={activePanel === "models"}
         title="模型服务"
-        description="配置主服务商、ASR 与按层模型覆盖"
+        description="管理模型服务、ASR 与按层模型覆盖"
         onOpenChange={(open) => {
           if (!open) closePanel();
         }}
@@ -905,7 +1417,6 @@ export default function SettingsPage() {
       >
         {settings !== undefined ? (
           <ModelSettingsForm
-            key={settingsQuery.dataUpdatedAt}
             settings={settings}
             error={
               saveMutation.isError ? errorMessage(saveMutation.error) : undefined

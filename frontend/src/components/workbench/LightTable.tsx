@@ -286,14 +286,12 @@ export function LightTable({
   focus,
   onSelectRun,
   onSelectReview,
-  onOpenReview,
   onOpenProjects,
   onCreateProject,
 }: {
   focus: WorkbenchFocus | null;
   onSelectRun: (taskId: number) => void;
   onSelectReview: (reviewId: string) => void;
-  onOpenReview: () => void;
   onOpenProjects: () => void;
   onCreateProject: () => void;
 }) {
@@ -313,7 +311,7 @@ export function LightTable({
     return (
       <section
         aria-label="正在拆解"
-        className="light-table animate-table-in flex min-h-[420px] w-full flex-col p-5 sm:p-6"
+        className="light-table light-table-running flex min-h-[420px] w-full flex-col p-5 sm:p-6"
       >
         <div className="flex items-center justify-between gap-3">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-(--color-accent)/25 bg-(--color-accent-soft) px-2 py-0.5 text-[10px] font-medium text-(--color-accent-strong)">
@@ -361,9 +359,14 @@ export function LightTable({
           </div>
           <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-(--color-panel2)">
             <div
-              className="h-full rounded-full bg-(--color-accent-fill) transition-[width] duration-500"
+              className="relative h-full overflow-hidden rounded-full bg-(--color-accent-fill) transition-[width] duration-500"
               style={{ width: `${percent}%` }}
-            />
+            >
+              <span
+                className="animate-progress-sheen absolute inset-y-0 left-0 w-1/4 rounded-full bg-gradient-to-r from-transparent via-white/40 to-transparent"
+                aria-hidden="true"
+              />
+            </div>
           </div>
           <StageRail stage={task.stage} />
         </div>
@@ -393,7 +396,7 @@ export function LightTable({
     return (
       <section
         aria-label="待终审"
-        className="light-table animate-table-in flex min-h-[420px] w-full flex-col p-5 sm:p-6"
+        className="light-table flex min-h-[420px] w-full flex-col p-5 sm:p-6"
       >
         <div className="flex items-center justify-between gap-3">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-(--color-warning-border) bg-(--color-warning-soft) px-2 py-0.5 text-[10px] font-medium text-(--color-warning)">
@@ -453,10 +456,6 @@ export function LightTable({
               <ArrowRight data-icon="inline-end" />
             </Link>
           </Button>
-          <Button variant="outline" onClick={onOpenReview}>
-            查看全部
-            <span className="font-mono tabular-nums text-(--color-muted)">{count}</span>
-          </Button>
         </div>
       </section>
     );
@@ -466,7 +465,7 @@ export function LightTable({
   return (
     <section
       aria-label="开始新的拆解"
-      className="light-table animate-table-in flex min-h-[420px] w-full flex-col p-5 sm:p-6"
+      className="light-table flex min-h-[420px] w-full flex-col p-5 sm:p-6"
     >
       <div className="flex items-center justify-between gap-3">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-(--color-border) bg-(--color-panel) px-2 py-0.5 text-[10px] font-medium text-(--color-muted)">

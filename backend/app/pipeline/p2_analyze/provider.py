@@ -13,5 +13,11 @@ __all__ = [
     "EndpointConfig",
     "LLMClient",
     "ProviderError",
+    "ping_model",
     "resolve_layer",
 ]
+
+
+def ping_model(cfg: EndpointConfig, *, timeout: float = 20.0) -> str:
+    """设置页「测试连接」的最小探活入口；不重试，避免按钮等待时间不可控。"""
+    return LLMClient(cfg).chat_ping(timeout=timeout)

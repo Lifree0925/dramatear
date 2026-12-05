@@ -1,6 +1,6 @@
-/** 任务详情顶部概览：阶段、进度、错误与报告入口。 */
+/** 任务详情顶部概览：阶段、进度、模型来源与错误；报告入口在页面头部。 */
 
-import { FileText } from "lucide-react";
+import { Cpu } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import type { TaskDetail } from "../../api/artifacts";
 import type { TaskStage } from "../../api/tasks";
+import { formatLayerModels } from "../../lib/format";
 import { Tag, type TagTone } from "../Tag";
 import { ErrorNotice } from "../States";
 
@@ -34,6 +35,20 @@ export function TaskSummaryCard({ detail }: { detail: TaskDetail }) {
     ? Math.min(100, Math.max(0, Math.round(detail.progress)))
     : 0;
   const progressText = detail.progress_detail?.message || detail.stage_label;
+  // 拆解中显示当前 phase 的模型；拆解结束后的审核/完成态改为展示落库记录
+  const activeModel =
+    detail.stage === "analyzing" || detail.stage === "awaiting_review"
+      ? detail.current_model?.trim() || ""
+      : "";
+  const recordedModels =
+    detail.stage === "awaiting_report_review" || detail.stage === "done"
+      ? formatLayerModels(detail.project?.analyzed_models)
+      : "";
+  const modelLine = activeModel
+    ? `当前模型：${activeModel}`
+    : recordedModels
+      ? `拆解模型：${recordedModels}`
+      : "";
 
   return (
     <Card className="gap-4 p-5">
@@ -46,14 +61,6 @@ export function TaskSummaryCard({ detail }: { detail: TaskDetail }) {
         {detail.stage === "awaiting_report_review" && (
           <Button size="sm" asChild>
             <Link to={`/tasks/${detail.id}/review`}>审核卡片</Link>
-          </Button>
-        )}
-        {detail.stage === "done" && detail.show_id != null && (
-          <Button variant="outline" size="sm" asChild>
-            <Link to={`/reports/${detail.show_id}`}>
-              <FileText />
-              查看报告
-            </Link>
           </Button>
         )}
       </div>
@@ -75,6 +82,15 @@ export function TaskSummaryCard({ detail }: { detail: TaskDetail }) {
           className="h-1.5 bg-(--color-panel2)"
           indicatorClassName={meta.bar}
         />
+        {modelLine && (
+          <div
+            className="flex min-w-0 items-center gap-1.5 text-[11px] text-(--color-muted)"
+            title={modelLine}
+          >
+            <Cpu className="size-3.5 shrink-0" />
+            <span className="truncate">{modelLine}</span>
+          </div>
+        )}
       </div>
 
       {detail.error && <ErrorNotice message={detail.error} />}

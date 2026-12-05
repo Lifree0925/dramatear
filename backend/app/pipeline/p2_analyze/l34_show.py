@@ -34,7 +34,14 @@ def run_l3(
         episode_cards, partial=partial, character_names=character_names
     )
     # 多集聚合输入长、思考久，单次超时放宽到 10 分钟
-    card = chat_card(client, messages, ArcCard, context="L3 弧卡", timeout=600.0)
+    card = chat_card(
+        client,
+        messages,
+        ArcCard,
+        context="L3 弧卡",
+        timeout=600.0,
+        auto_repair=True,
+    )
     if partial and not card.partial:
         card = card.model_copy(update={"partial": True})
     return card
@@ -58,7 +65,14 @@ def run_l4(
         partial=partial,
         character_names=character_names,
     )
-    card = chat_card(client, messages, ShowCard, context="L4 全剧卡", timeout=600.0)
+    card = chat_card(
+        client,
+        messages,
+        ShowCard,
+        context="L4 全剧卡",
+        timeout=600.0,
+        auto_repair=True,
+    )
     if partial:
         # 口径说明不交给模型自由发挥，避免单集样本被渲染成全剧结论。
         card = card.model_copy(

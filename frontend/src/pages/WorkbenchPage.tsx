@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -51,6 +51,9 @@ import {
   WorkbenchDrawer,
   type DrawerKind,
 } from "../components/workbench/WorkbenchDrawer";
+import { LibraryDrawer } from "../components/workbench/LibraryDrawer";
+import { TrendingDrawer } from "../components/workbench/TrendingDrawer";
+import { MonitorFrame } from "../components/workbench/MonitorFrame";
 import { CommandPalette } from "../components/workbench/CommandPalette";
 import {
   PROJECT_LABEL,
@@ -96,8 +99,11 @@ export default function WorkbenchPage() {
   const [projectTitle, setProjectTitle] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [drawer, setDrawer] = useState<DrawerKind | null>(null);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [trendingOpen, setTrendingOpen] = useState(false);
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
+  const sceneRef = useRef<HTMLDivElement | null>(null);
   const [dismissed, setDismissed] = useState<Set<string>>(() =>
     readDismissedNotifications(),
   );
@@ -209,7 +215,7 @@ export default function WorkbenchPage() {
         ? `已入库 · ${shortTime(approved[0].created_at)}`
         : "等待第一份报告",
       tone: "success",
-      onClick: () => setDrawer("library"),
+      onClick: () => setLibraryOpen(true),
     },
     {
       key: "trending",
@@ -221,7 +227,7 @@ export default function WorkbenchPage() {
         ? `#${topTrending.rank} · ${topTrending.plays_label} 播放`
         : "打开完整榜单",
       tone: "accent",
-      to: "/trending",
+      onClick: () => setTrendingOpen(true),
     },
     {
       key: "activity",
@@ -265,6 +271,8 @@ export default function WorkbenchPage() {
 
   const openCreate = () => {
     setDrawer(null);
+    setLibraryOpen(false);
+    setTrendingOpen(false);
     createProject.reset();
     setProjectTitle("");
     setCreateOpen(true);
@@ -365,82 +373,111 @@ export default function WorkbenchPage() {
             />
           )}
 
-          {/* 桌面工作台：灯台居中，六张工具卡环绕 */}
-          <div className="relative hidden min-h-[600px] flex-1 xl:block">
-            <svg
-              className="pointer-events-none absolute inset-0 h-full w-full text-(--color-border-strong)"
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              <path
-                d="M 12 10 H 88 Q 97 10 97 50 Q 97 90 88 90 H 12 Q 3 90 3 50 Q 3 10 12 10"
-                fill="none"
-                stroke="currentColor"
-                strokeOpacity="0.42"
-                strokeWidth="1"
-                vectorEffect="non-scaling-stroke"
-              />
-            </svg>
+          {/* 桌面工作台：透视舞台内，灯台与工具卡组成一个随指针微转的 3D 场景 */}
+          <div
+            ref={sceneRef}
+            className="relative hidden min-h-[600px] flex-1 [perspective:1100px] [perspective-origin:50%_25%] xl:block"
+          >
+            <div className="workbench-scene relative h-full w-full">
+              <svg
+                className="pointer-events-none absolute inset-0 h-full w-full text-(--color-border-strong)"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M 12 10 H 88 Q 97 10 97 50 Q 97 90 88 90 H 12 Q 3 90 3 50 Q 3 10 12 10"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeOpacity="0.42"
+                  strokeWidth="1"
+                  vectorEffect="non-scaling-stroke"
+                />
+              </svg>
 
-            <div className="absolute top-1/2 left-1/2 w-[min(46vw,600px)] -translate-x-1/2 -translate-y-1/2">
-              <LightTable
-                focus={focus}
-                onSelectRun={setSelectedRunId}
-                onSelectReview={setSelectedReviewId}
-                onOpenReview={() => setDrawer("review")}
-                onOpenProjects={() => setDrawer("projects")}
-                onCreateProject={openCreate}
-              />
-            </div>
-
-            {cards.map(({ key, ...card }, index) => {
-              const positions = [
-                "top-[2%] left-[2%]",
-                "top-[2%] right-[2%]",
-                "top-[38%] left-[1%]",
-                "top-[38%] right-[1%]",
-                "bottom-[2%] left-[2%]",
-                "bottom-[2%] right-[2%]",
-              ];
-              return (
-                <div
-                  key={key}
-                  className={cn(
-                    "absolute w-[220px] 2xl:w-[240px]",
-                    positions[index],
-                  )}
-                >
-                  <WorkbenchCard
-                    {...card}
-                    loading={loading}
-                    style={{ animationDelay: `${40 + index * 45}ms` }}
-                  />
+              <div
+                className="absolute top-1/2 left-1/2 w-[min(46vw,600px)] -translate-x-1/2 -translate-y-1/2"
+                style={{ "--pose-z": "26px", "--pose-rx": "10deg" } as CSSProperties}
+              >
+                <div className="animate-table-in">
+                  <MonitorFrame>
+                    <LightTable
+                      focus={focus}
+                      onSelectRun={setSelectedRunId}
+                      onSelectReview={setSelectedReviewId}
+                      onOpenProjects={() => setDrawer("projects")}
+                      onCreateProject={openCreate}
+                    />
+                  </MonitorFrame>
                 </div>
-              );
-            })}
+              </div>
+
+              {cards.map(({ key, ...card }, index) => {
+                const positions = [
+                  "top-[2%] left-[2%]",
+                  "top-[2%] right-[2%]",
+                  "top-[38%] left-[1%]",
+                  "top-[38%] right-[1%]",
+                  "bottom-[2%] left-[2%]",
+                  "bottom-[2%] right-[2%]",
+                ];
+                // 环绕位姿：左右列朝中央灯台转 ±28°，上排后倾、下排前倾，
+                // 面板像真实工作台上斜放的工具牌，hover 时转正浮起。
+                // 光照方向与位姿配套：朝中央的一面受光，背面落暗角。
+                const poses = [
+                  { "--pose-rx": "14deg", "--pose-ry": "28deg", "--light-x": "88%", "--light-y": "0%", "--shade-dir": "bottom left" },
+                  { "--pose-rx": "14deg", "--pose-ry": "-28deg", "--light-x": "12%", "--light-y": "0%", "--shade-dir": "bottom right" },
+                  { "--pose-rx": "5deg", "--pose-ry": "28deg", "--light-x": "84%", "--light-y": "0%", "--shade-dir": "bottom left" },
+                  { "--pose-rx": "5deg", "--pose-ry": "-28deg", "--light-x": "16%", "--light-y": "0%", "--shade-dir": "bottom right" },
+                  { "--pose-rx": "-14deg", "--pose-ry": "28deg", "--light-x": "78%", "--light-y": "12%", "--shade-dir": "bottom left" },
+                  { "--pose-rx": "-14deg", "--pose-ry": "-28deg", "--light-x": "22%", "--light-y": "12%", "--shade-dir": "bottom right" },
+                ];
+                return (
+                  <div
+                    key={key}
+                    className={cn(
+                      "absolute w-[220px] 2xl:w-[240px]",
+                      positions[index],
+                    )}
+                    style={poses[index] as CSSProperties}
+                  >
+                    <span className="card-floor-shadow" aria-hidden="true" />
+                    <div
+                      className="animate-card-in"
+                      style={{ animationDelay: `${40 + index * 45}ms` }}
+                    >
+                      <WorkbenchCard {...card} loading={loading} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {/* 窄窗口：仍以灯台为先，工具卡在其后展开 */}
           <div className="grid gap-3 xl:hidden">
             <div className="min-w-0 sm:col-span-2">
-              <LightTable
-                focus={focus}
-                onSelectRun={setSelectedRunId}
-                onSelectReview={setSelectedReviewId}
-                onOpenReview={() => setDrawer("review")}
-                onOpenProjects={() => setDrawer("projects")}
-                onCreateProject={openCreate}
-              />
+              <div className="animate-table-in">
+                <MonitorFrame>
+                  <LightTable
+                    focus={focus}
+                    onSelectRun={setSelectedRunId}
+                    onSelectReview={setSelectedReviewId}
+                    onOpenProjects={() => setDrawer("projects")}
+                    onCreateProject={openCreate}
+                  />
+                </MonitorFrame>
+              </div>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:col-span-2 sm:grid-cols-2">
               {cards.map(({ key, ...card }, index) => (
-                <WorkbenchCard
+                <div
                   key={key}
-                  {...card}
-                  loading={loading}
+                  className="animate-card-in"
                   style={{ animationDelay: `${40 + index * 45}ms` }}
-                />
+                >
+                  <WorkbenchCard {...card} loading={loading} />
+                </div>
               ))}
             </div>
           </div>
@@ -453,7 +490,6 @@ export default function WorkbenchPage() {
         reviewItems={reviewItems}
         projects={projects}
         tasks={tasks}
-        approved={approved}
         notifications={notifications}
         onClearNotifications={clearNotifications}
         running={activeRuns.length}
@@ -461,6 +497,23 @@ export default function WorkbenchPage() {
         loading={loading}
         onCreateProject={openCreate}
       />
+
+      {libraryOpen && (
+        <LibraryDrawer
+          shows={approved}
+          loading={approvedQuery.isPending}
+          error={approvedQuery.error}
+          onRetry={() => void approvedQuery.refetch()}
+          onClose={() => setLibraryOpen(false)}
+        />
+      )}
+
+      {trendingOpen && (
+        <TrendingDrawer
+          open={trendingOpen}
+          onClose={() => setTrendingOpen(false)}
+        />
+      )}
 
       {paletteOpen && (
         <CommandPalette

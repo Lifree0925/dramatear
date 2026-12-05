@@ -34,7 +34,7 @@ from app.pipeline.p2_analyze.analyze_project import (
 )
 from app.tasks.progress_reporter import ProgressReporter
 from app.tasks.review_gate import ReviewAborted, ReviewGate
-from app.tasks.snapshot import SnapshotSettingsSession
+from app.tasks.snapshot import SnapshotSettingsSession, resolve_snapshot_models
 
 logger = logging.getLogger(__name__)
 
@@ -260,6 +260,10 @@ class TaskWorker:
             )
             return
 
+        # 只有本轮真正跑过拆解才刷新模型记录；续跑命中旧产物时保留当初的模型
+        analysis_ran = False
+        # 仅补集号对齐的重跑不会重生成卡片，没必要再花一次模型调用做预审
+        pre_review_needed = False
         try:
             review_notes = self._apply_review_rejections(db, task)
             videos = load_project_videos(db, project.id)
@@ -300,6 +304,10 @@ class TaskWorker:
 
             # 拆解 40-85：analyze_project 自身按集跳过已完成产物，重复执行只补缺
             if not self._project_analysis_ready(project.id, videos):
+                analysis_ran = True
+                pre_review_needed = not self._project_cards_present(
+                    project.id, videos
+                )
                 progress = max(progress, PROGRESS_PREPROCESS)
                 if not self._update(db, task_id, stage="analyzing", progress=progress):
                     return
@@ -324,8 +332,28 @@ class TaskWorker:
             if self._is_canceled(db, task_id):
                 return
 
+            # 拆解成功即固化实际使用的分层模型：审核阶段及完成后都能追溯来源。
+            # 续跑且已有记录时保留旧值，避免刷新后的快照覆盖真正产出卡片的模型。
+            if analysis_ran or project.analyzed_models is None:
+                project.analyzed_models = resolve_snapshot_models(snapshot)
+                db.commit()
+
+            # 预审只针对本轮新产出；续跑复用旧卡时重复审查只会白耗模型调用
+            review_detail = None
+            if analysis_ran and pre_review_needed:
+                try:
+                    review_detail = self._run_ai_pre_review(
+                        db, task_id, project, videos, snapshot
+                    )
+                except Exception:  # noqa: BLE001 预审失败必须降级，不能阻断终审
+                    logger.warning("AI 预审异常，跳过并继续进入终审", exc_info=True)
+                if self._is_canceled(db, task_id):
+                    return
+
             stage = "awaiting_report_review"
-            self._await_report_review(db, task, progress)
+            self._await_report_review(
+                db, task, progress, ai_review_detail=review_detail
+            )
         except Exception as exc:  # noqa: BLE001 单任务失败必须落库而不是打死 Worker
             logger.exception("项目拆解任务 %s 在 %s 阶段失败", task_id, stage)
             project.status = "ready"
@@ -672,8 +700,99 @@ class TaskWorker:
                 )
         return "done"
 
-    def _await_report_review(self, db: Session, task: Task, progress: int) -> None:
+    @staticmethod
+    def _read_card(path: Path) -> dict | None:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    def _run_ai_pre_review(
+        self,
+        db: Session,
+        task_id: int,
+        project: Project,
+        videos: list[Video],
+        snapshot: dict,
+    ) -> dict | None:
+        """分析完成后、终审前的定点修复；返回可并入 progress_detail 的摘要。"""
+
+        from app.pipeline.p2_analyze import analyze as analyze_mod
+        from app.pipeline.p2_analyze.ai_review import (
+            load_review_inputs,
+            pre_review_project,
+        )
+        from app.pipeline.p2_analyze.analyze_project import _project_data_card
+
+        if not self._update(
+            db,
+            task_id,
+            progress_detail={"phase": "ai_review", "message": "AI 预审中"},
+        ):
+            return None
+
+        inputs = load_review_inputs(videos)
+        l2_cards = inputs["l2_cards"]
+        if not l2_cards:
+            return None
+
+        cards_dir = project_cards_dir(project.id)
+        arc = self._read_card(cards_dir / "l3.json")
+        show = self._read_card(cards_dir / "l4.json")
+        if arc is None and show is None:
+            return None
+
+        # 与聚合层一致使用 L4 快照客户端；预审失败由调用方捕获降级
+        cfg_l4 = analyze_mod.resolve_layer(SnapshotSettingsSession(snapshot), "L4")
+        client = analyze_mod.LLMClient(cfg_l4)
+        outcome = pre_review_project(
+            l2_cards,
+            arc,
+            show,
+            _project_data_card(project, len(videos)),
+            inputs["character_names"],
+            client,
+            project_id=project.id,
+            l1_cards_by_ep=inputs["l1_cards_by_ep"],
+            frames_by_ep=inputs["frames_by_ep"],
+        )
+
+        if outcome.get("repaired"):
+            if isinstance(outcome.get("arc"), dict):
+                analyze_mod._write_json(cards_dir / "l3.json", outcome["arc"])
+            if isinstance(outcome.get("show"), dict):
+                analyze_mod._write_json(cards_dir / "l4.json", outcome["show"])
+
+        remaining = outcome.get("remaining_issues")
+        remaining = remaining if isinstance(remaining, list) else []
+        fixed = int(outcome.get("fixed_count") or 0)
+        return {
+            "ai_review": {
+                "repaired": bool(outcome.get("repaired")),
+                "fixed_count": fixed,
+                "remaining_count": len(remaining),
+                "remaining_issues": remaining,
+            },
+            "message": (
+                f"AI 预审完成：{fixed} 项已修复，{len(remaining)} 项待人工复核"
+            ),
+        }
+
+    def _await_report_review(
+        self,
+        db: Session,
+        task: Task,
+        progress: int,
+        ai_review_detail: dict | None = None,
+    ) -> None:
         from app.services.task_review import prepare_review
+
+        detail = {"phase": "awaiting_report_review", "message": "等待审核"}
+        if ai_review_detail:
+            # 预审摘要在终审页仍然有用；phase 必须保持 awaiting_report_review
+            detail.update(ai_review_detail)
+            detail["phase"] = "awaiting_report_review"
 
         with db.no_autoflush:
             prepare_review(task, db)
@@ -689,7 +808,7 @@ class TaskWorker:
                     review_json=review,
                     # 修复意见已完成使命（新一轮审核材料已生成），此时才清空
                     repair_json={},
-                    progress_detail_json={"phase": "awaiting_report_review", "message": "等待审核"},
+                    progress_detail_json=detail,
                     updated_at=func.now(),
                 )
             )
@@ -835,6 +954,17 @@ class TaskWorker:
             bool(videos)
             and all(self._episode_analysis_ready(video) for video in videos)
             and all(self._episodes_aligned(video) for video in videos)
+            and (cards_dir / "l3.json").is_file()
+            and (cards_dir / "l4.json").is_file()
+        )
+
+    def _project_cards_present(self, project_id: int, videos: list[Video]) -> bool:
+        """卡片本体齐全（不看集号对齐）：用于判断本轮是否会真正重跑分析层。"""
+
+        cards_dir = project_cards_dir(project_id)
+        return (
+            bool(videos)
+            and all(self._episode_analysis_ready(video) for video in videos)
             and (cards_dir / "l3.json").is_file()
             and (cards_dir / "l4.json").is_file()
         )

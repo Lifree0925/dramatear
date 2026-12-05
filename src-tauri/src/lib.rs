@@ -165,6 +165,39 @@ async fn save_file_base64(
     Ok(Some(path_buf.to_string_lossy().to_string()))
 }
 
+/// 在系统文件管理器中定位文件：桌面端播放器的“打开文件位置”入口。
+#[tauri::command]
+fn reveal_in_folder(path: String) -> Result<(), String> {
+    let file = Path::new(&path);
+    if !file.is_file() {
+        return Err("文件不存在或已被移动".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer 的 /select, 必须与路径紧邻；CREATE_NO_WINDOW 避免闪出控制台窗口。
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{path}"))
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("打开文件位置失败: {e}"))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // 其他平台没有“选中文件”语义，退化为打开所在目录。
+        let target = match file.parent() {
+            Some(dir) if dir.is_dir() => dir,
+            _ => file,
+        };
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("打开文件位置失败: {e}"))?;
+    }
+    Ok(())
+}
+
 /// 导出保存：弹出系统“另存为”对话框，写入文本文件，返回保存路径。
 #[tauri::command]
 async fn save_text_file(
@@ -587,7 +620,8 @@ pub fn run() {
             get_storage_info,
             pick_directory,
             save_text_file,
-            save_file_base64
+            save_file_base64,
+            reveal_in_folder
         ])
         .build(tauri::generate_context!())
         .expect("Tauri 构建失败")

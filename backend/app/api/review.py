@@ -13,6 +13,12 @@ from app.core.database import get_db
 from app.models.project import Project
 from app.models.show import Show
 from app.models.task import Task
+from app.models.video import Video
+from app.pipeline.p2_analyze.char_anchors import (
+    _latest_appearance,
+    load_registry,
+    registry_path,
+)
 from app.pipeline.p2_analyze.schemas import ArcCard, EpisodeCard, SceneCard, ShowCard
 from app.services.task_review import prepare_review, publish_review, review_output
 
@@ -115,6 +121,34 @@ def _save_revision(db, task, revision, data):
 def read_review(task_id: int, db: Session = Depends(get_db)):
     task = _task(db, task_id)
     return review_output(task, _show_id(db, task))
+
+
+@router.get("/anchor-library")
+def anchor_library(task_id: int, db: Session = Depends(get_db)):
+    """新增角色的候选库：项目注册表已合并本项目所有集的角色锚点。"""
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    project_id = task.project_id
+    if project_id is None and task.video_id is not None:
+        # 历史单集任务不一定回填 project_id，仍可从来源视频找到所属项目。
+        video = db.get(Video, task.video_id)
+        project_id = video.project_id if video is not None else None
+    if project_id is None:
+        return {"characters": []}
+    registry = load_registry(registry_path(project_id))
+    return {
+        "characters": [
+            {
+                "char_key": item["char_key"],
+                "desc": item["desc"],
+                "appearances": item["appearances"],
+                "states": item.get("states") or [],
+                "latest": _latest_appearance(item["appearances"]),
+            }
+            for item in registry["characters"]
+        ]
+    }
 
 
 @router.patch("")

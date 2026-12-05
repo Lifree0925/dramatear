@@ -15,6 +15,8 @@ class EndpointIn(BaseModel):
     # 留空表示沿用已保存的 Key；接口不允许通过 GET 读取明文
     api_key: str | None = None
     model_name: str = ""
+    # 非空表示该层直接引用模型服务库；其余三件套字段由后端忽略
+    service_id: int | None = None
 
 
 class EndpointOut(BaseModel):
@@ -23,6 +25,8 @@ class EndpointOut(BaseModel):
     base_url: str
     model_name: str
     has_api_key: bool
+    # 前端据此回显下拉选中项；旧三件套形态为 None
+    service_id: int | None = None
 
 
 class ModelSettingsIn(BaseModel):
@@ -38,3 +42,10 @@ class ModelSettingsOut(BaseModel):
     layer_overrides: dict[str, EndpointOut]
     anchor_review: bool = False
     updated_at: datetime | None = None
+
+
+class ModelTestOut(BaseModel):
+    ok: bool
+    latency_ms: int | None = None
+    model: str | None = None
+    error: str | None = None

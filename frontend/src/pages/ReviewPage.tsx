@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, CircleAlert, FileCheck2, Pencil, Plus, SquarePen, Undo2 } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, FileCheck2, Pencil, Plus, SquarePen, Undo2 } from "lucide-react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { ApiError } from "../api/client";
 import { showKeys } from "../api/reports";
@@ -8,6 +8,7 @@ import {
   confirmReviewBatch,
   createReviewAnchor,
   getReview,
+  getReviewAnchorLibrary,
   renameReviewAnchor,
   reviewPath,
   submitReview,
@@ -15,12 +16,14 @@ import {
   updateReviewAnchor,
   type Review,
   type ReviewAnchor,
+  type ReviewAnchorLibraryCharacter,
   type ReviewItem,
   type ReviewStatus,
   type ReviewValue,
 } from "../api/review";
 import { taskKeys } from "../api/tasks";
 import { PageShell } from "../components/PageShell";
+import { ShowReportDialog } from "../components/ShowReportDialog";
 import { DetailSkeleton, EmptyState, ErrorNotice } from "../components/States";
 import { Button } from "@/components/ui/button";
 import {
@@ -37,7 +40,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { errorMessage } from "../lib/format";
 import { mediaUrl } from "../lib/media";
 import { ReviewEvidence } from "../components/review/ReviewEvidence";
-import { ReviewFields } from "../components/review/ReviewFields";
 import { frameTime, reviewObject, reviewText } from "../components/review/reviewValue";
 
 const statusLabels: Record<ReviewStatus, string> = {
@@ -49,7 +51,6 @@ const statusLabels: Record<ReviewStatus, string> = {
 const layerLabels = { L1: "画面", L2: "本集剧情", L3: "人物与冲突", L4: "全剧总结" };
 type Draft = { base: string; value: ReviewValue };
 type Drafts = Record<string, Draft>;
-type Filter = "todo" | "all";
 
 function canonical(value: ReviewValue): string {
   return JSON.stringify(value, (_, nested: unknown) =>
@@ -131,6 +132,10 @@ function anchorImage(taskId: number, item: ReviewItem, anchor: ReviewAnchor): st
   return mediaUrl(`${reviewPath(taskId)}/items/${encodeURIComponent(item.id)}/frames/${encodeURIComponent(anchor.frame)}`);
 }
 
+function registryFrameImage(latest: { video_id: number; ref_frame: string }): string {
+  return mediaUrl(`/videos/${latest.video_id}/frames/${encodeURIComponent(latest.ref_frame)}`);
+}
+
 /** 参照帧按视频取，同一视频里任一审核项都能取到该帧；现有锚点帧也允许作为候选。 */
 function videoFrameImage(taskId: number, items: ReviewItem[], frame: string): string {
   const owner = items.find((item) => item.frames.includes(frame)) ?? items[0];
@@ -185,13 +190,17 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
   const client = useQueryClient();
   const queryKey = ["task-review", review.task_id];
   const storageKey = `dramatear:review-drafts:${review.task_id}`;
+  const anchorLibrary = useQuery({
+    queryKey: ["task-review-anchor-library", review.task_id],
+    queryFn: () => getReviewAnchorLibrary(review.task_id),
+    enabled: !review.approved,
+    staleTime: 60_000,
+  });
   const [drafts, setDrafts] = useState(() => readDrafts(storageKey));
   const [selectedId, setSelectedId] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState(false);
   const [batchMode, setBatchMode] = useState(false);
   const [checked, setChecked] = useState<string[]>([]);
-  const [filter, setFilter] = useState<Filter>("todo");
   const [frameChoice, setFrameChoice] = useState<{ itemId: string; index: number }>();
   const [videoChoice, setVideoChoice] = useState<{ itemId: string; playing: boolean }>();
   const [rejectTarget, setRejectTarget] = useState<ReviewItem>();
@@ -204,6 +213,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
   const [editDesc, setEditDesc] = useState("");
   const [editFrame, setEditFrame] = useState("");
   const [addOpen, setAddOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [addName, setAddName] = useState("");
   const [addDesc, setAddDesc] = useState("");
   const [addFrame, setAddFrame] = useState("");
@@ -211,14 +221,13 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
   const [notice, setNotice] = useState("");
 
   const ordered = reviewOrder(review.items);
-  const todo = ordered.filter(actionable);
   const pendingCount = ordered.filter((item) => item.status === "pending").length;
   const rejectedCount = ordered.filter((item) => item.status === "rejected").length;
   const anchorNames = review.anchor_names;
-  const visible = review.approved || filter === "all" ? ordered : todo;
-  const active = visible.find((item) => item.id === selectedId) ?? visible[0];
+  const libraryCharacters = anchorLibrary.data?.characters ?? [];
+  const active = ordered.find((item) => item.id === selectedId) ?? ordered[0];
   const group = active ? groupKey(active) : "";
-  const groups = [...new Set(visible.map(groupKey))];
+  const groups = [...new Set(ordered.map(groupKey))];
   const activeDraft = active && !review.approved ? drafts[active.id] : undefined;
   const activeConflict = !!activeDraft && !!active && activeDraft.base !== canonical(active.value);
   const hasDrafts = ordered.some((item) => drafts[item.id]);
@@ -228,7 +237,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
     ? videoChoice.playing
     : (active?.frames.length ?? 0) === 0;
   const batchItems = active
-    ? visible.filter((item) => groupKey(item) === group && item.layer === "L1" &&
+    ? ordered.filter((item) => groupKey(item) === group && item.layer === "L1" &&
       item.status === "pending" && !risky(item) && !drafts[item.id] &&
       canonical(item.value) === canonical(item.original))
     : [];
@@ -239,6 +248,12 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
   const editFrames = editTarget && !videoFrames.includes(editTarget.frame)
     ? [editTarget.frame, ...videoFrames]
     : videoFrames;
+
+  function anchorExistsInActiveVideo(charKey: string): boolean {
+    return (active?.anchors ?? []).some((anchor) =>
+      anchor.char_key === charKey || displayName(anchor.char_key, anchorNames) === charKey
+    );
+  }
 
   function changeDraft(itemId: string, draft?: Draft) {
     const next = { ...drafts };
@@ -264,11 +279,9 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
     setNotice(errorMessage(error));
   }
 
-  function nextSelection(items: ReviewItem[], excludeId: string): string | undefined {
-    const pool = review.approved || filter === "all" ? items : items.filter(actionable);
-    const next = reviewOrder(pool).find((item) => item.id !== excludeId && actionable(item));
-    if (next) return next.id;
-    return filter === "all" || review.approved ? excludeId : undefined;
+  function nextSelection(items: ReviewItem[], excludeId: string): string {
+    const next = reviewOrder(items).find((item) => item.id !== excludeId && actionable(item));
+    return next?.id ?? excludeId;
   }
 
   async function save(item: ReviewItem, draft: Draft, status: "pending" | "confirmed" | "corrected") {
@@ -288,7 +301,6 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
       ).length;
       if (reopened) setNotice(`修正已保存，有 ${reopened} 条分析需要重新核对`);
       changeDraft(item.id);
-      setEditing(false);
       setSelectedId(status === "pending" ? item.id : nextSelection(saved.items, item.id));
     } catch (error) {
       await handleError(error);
@@ -313,7 +325,6 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
       });
       client.setQueryData(queryKey, saved);
       changeDraft(rejectTarget.id);
-      setEditing(false);
       setSelectedId(rejectTarget.id);
       setRejectTarget(undefined);
       setOpinions((current) => ({ ...current, [rejectTarget.id]: reason }));
@@ -365,6 +376,17 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
     setAddDesc("");
     setAddFrame(videoFrames[0] ?? "");
     setAddOpen(true);
+  }
+
+  function chooseLibraryCharacter(character: ReviewAnchorLibraryCharacter) {
+    setAddName(character.char_key);
+    // 注册表描述没有长度上限，新增锚点接口限制 200 字。
+    setAddDesc(character.desc.slice(0, 200));
+    // 该角色在本集已有参照帧时直接沿用它，否则先取本集首帧，用户仍可切换。
+    const sameVideo = character.appearances.find(
+      (appearance) => appearance.video_id === active?.video_id && videoFrames.includes(appearance.ref_frame),
+    );
+    setAddFrame(sameVideo?.ref_frame ?? videoFrames[0] ?? "");
   }
 
   async function saveAnchor() {
@@ -456,8 +478,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
     try {
       const saved = await confirmReviewBatch(review.task_id, review.revision, ids);
       client.setQueryData(queryKey, saved);
-      const pool = review.approved || filter === "all" ? saved.items : saved.items.filter(actionable);
-      setSelectedId(reviewOrder(pool).find(actionable)?.id);
+      setSelectedId(reviewOrder(saved.items).find(actionable)?.id);
       setBatchMode(false);
       setChecked([]);
     } catch (error) {
@@ -470,20 +491,9 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
 
   function select(itemId: string) {
     setNotice("");
-    setEditing(false);
     setBatchMode(false);
     setChecked([]);
     setSelectedId(itemId);
-  }
-
-  function switchFilter(next: Filter) {
-    setFilter(next);
-    setNotice("");
-    setEditing(false);
-    setBatchMode(false);
-    setChecked([]);
-    const pool = next === "all" ? ordered : todo;
-    setSelectedId(pool.find((item) => item.id === selectedId)?.id ?? pool[0]?.id);
   }
 
   return (
@@ -504,29 +514,17 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
           <Progress className="hidden w-16 sm:block" value={ordered.length ? 100 * (ordered.length - pendingCount) / ordered.length : 0} />
           {review.approved && (
             review.show_id != null ? (
-              <Button size="sm" asChild><Link to={`/reports/${review.show_id}`}>查看已批准报告</Link></Button>
+              <Button size="sm" onClick={() => setReportOpen(true)}>查看已批准报告</Button>
             ) : <span className="text-sm font-medium">已批准</span>
           )}
         </div>
       </header>
       <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-2 sm:px-4">
-        {!review.approved && (
-          <div role="group" aria-label="审核项筛选" className="flex rounded-lg border p-0.5">
-            <Button size="xs" variant={filter === "todo" ? "secondary" : "ghost"} disabled={busy}
-              onClick={() => switchFilter("todo")}>
-              待复核
-            </Button>
-            <Button size="xs" variant={filter === "all" ? "secondary" : "ghost"} disabled={busy}
-              onClick={() => switchFilter("all")}>
-              全部项
-            </Button>
-          </div>
-        )}
         {active ? (
           <>
             <select aria-label="选择分集和内容" value={group} disabled={busy} className="max-w-full rounded border bg-background px-2 py-1.5 text-sm"
               onChange={(event) => {
-                const item = visible.find((entry) => groupKey(entry) === event.target.value);
+                const item = ordered.find((entry) => groupKey(entry) === event.target.value);
                 if (item) select(item.id);
               }}
             >
@@ -535,7 +533,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
             <select aria-label="选择待审内容" value={active.id} disabled={busy} className="max-w-full rounded border bg-background px-2 py-1.5 text-sm"
               onChange={(event) => select(event.target.value)}
             >
-              {visible.filter((item) => groupKey(item) === group).map((item) => (
+              {ordered.filter((item) => groupKey(item) === group).map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.layer === "L1" ? item.label.replace(/^EP\d+-S/i, "场景 ") : layerLabels[item.layer]} · {drafts[item.id] && !review.approved ? "草稿" : statusLabels[item.status]}{item.status === "rejected" && item.reason ? ` · ${item.reason}` : ""}{risky(item) && item.status === "pending" ? " · 重点" : ""}
                 </option>
@@ -543,7 +541,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
             </select>
           </>
         ) : (
-          <span className="text-sm text-muted-foreground">{ordered.length ? "待复核项已全部处理" : "暂无审核项"}</span>
+          <span className="text-sm text-muted-foreground">暂无审核项</span>
         )}
         {!review.approved && (batchMode || batchItems.length > 1) && (
           <Button size="sm" variant="ghost" onClick={() => { setBatchMode(!batchMode); setChecked([]); }}>
@@ -554,7 +552,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
       </div>
       {!!notice && <p className="mx-3 mb-2 shrink-0 rounded-lg border bg-ui-muted px-3 py-2 text-xs sm:mx-4" role="status">{notice}</p>}
       {active ? (
-        <div className="grid min-h-0 flex-1 gap-2 px-3 pb-3 sm:px-4 min-[900px]:grid-cols-[minmax(0,.8fr)_minmax(0,1fr)_minmax(0,1.2fr)]">
+        <div className="grid min-h-0 flex-1 gap-2 px-3 pb-3 sm:px-4 min-[900px]:grid-cols-[minmax(0,.8fr)_minmax(0,1fr)_minmax(0,1fr)]">
           <section aria-label="角色参照" className="flex min-h-0 min-w-0 flex-col gap-2 rounded-xl border bg-card p-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-semibold">角色参照</h2>
@@ -588,6 +586,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
                       )}
                       <img src={anchorImage(review.task_id, active, anchor)} alt={`${name}参照图`} loading="lazy"
                         className="mt-1 max-h-40 w-full rounded-md bg-ui-muted object-contain" />
+                      <p className="mt-1 truncate text-center text-xs text-muted-foreground">{name}</p>
                     </div>
                   );
                 })}
@@ -598,7 +597,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
             onSelectFrame={(index) => setFrameChoice({ itemId: active.id, index })} playingVideo={playingVideo}
             onVideoMode={(playing) => setVideoChoice({ itemId: active.id, playing })} />
           <section aria-label="核对内容" className="flex min-h-0 min-w-0 flex-col rounded-xl border bg-card">
-            <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
+            <div className="min-h-0 flex-1 overflow-y-auto p-3">
               {batchMode ? (
                 <div className="space-y-3">
                   {batchItems.map((item) => (
@@ -636,7 +635,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
                   {!review.approved && (
                     <label className="block space-y-1 text-sm">
                       <span className="font-medium">修改意见</span>
-                      <Textarea rows={2} value={opinions[active.id] ?? ""} disabled={busy}
+                      <Textarea rows={4} className="min-h-32" value={opinions[active.id] ?? ""} disabled={busy}
                         placeholder="例如：左缘人物是角色A，不是未知角色"
                         onChange={(event) => setOpinions((current) => ({ ...current, [active.id]: event.target.value }))} />
                     </label>
@@ -649,12 +648,6 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
                         <Button size="sm" variant="outline" onClick={() => changeDraft(active.id, rebaseDraft(active, activeDraft ?? itemDraft(active)))}>继续编辑草稿</Button>
                       </div>
                     </div>
-                  )}
-                  {editing && (
-                    <fieldset disabled={busy || review.approved}>
-                      <ReviewFields key={activeDraft?.base ?? canonical(active.value)} value={activeDraft?.value ?? active.value} original={active.original} scene={active.layer === "L1"}
-                        edit={(value) => changeDraft(active.id, { base: activeDraft?.base ?? canonical(active.value), value })} />
-                    </fieldset>
                   )}
                 </div>
               )}
@@ -669,9 +662,6 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
                 ) : (
                   <>
                     {activeDraft && <Button size="sm" variant="ghost" disabled={busy} onClick={() => changeDraft(active.id)}>放弃草稿</Button>}
-                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(!editing)}>
-                      {!editing && <Pencil />}{editing ? "返回内容" : "修改"}
-                    </Button>
                     {active.status !== "rejected" && (
                       <Button size="sm" variant="outline" disabled={busy} className="text-(--color-danger) hover:text-(--color-danger-hover)"
                         onClick={() => { setNotice(""); setRejectTarget(active); setRejectReason(opinions[active.id] ?? ""); }}>
@@ -681,7 +671,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
                     {active.status === "pending" && (
                       <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
                         if (!activeDraft) {
-                          const next = visible.find((item) => item.id !== active.id && actionable(item));
+                          const next = ordered.find((item) => item.id !== active.id && actionable(item));
                           if (next) select(next.id);
                         } else void save(active, activeDraft, "pending");
                       }}>稍后再看</Button>
@@ -706,10 +696,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
       ) : (
         <div className="flex min-h-0 flex-1 items-center justify-center px-3 pb-3">
           <EmptyState icon={FileCheck2}
-            title={review.approved ? "本次审核没有可查看的内容" : filter === "todo" && ordered.length ? "没有待复核项" : "暂无审核内容"}
-            action={filter === "todo" && ordered.length > 0
-              ? <Button size="sm" variant="outline" onClick={() => switchFilter("all")}>查看全部项</Button>
-              : undefined} />
+            title={review.approved ? "本次审核没有可查看的内容" : "暂无审核内容"} />
         </div>
       )}
       {!review.approved && (
@@ -772,7 +759,7 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
           setAnchorError("");
         }
       }}>
-        <DialogContent>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>编辑角色</DialogTitle>
             <DialogDescription className="sr-only">修改角色描述与参照帧</DialogDescription>
@@ -788,7 +775,8 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
               <div className="space-y-1 text-sm">
                 <span className="font-medium">参照帧</span>
                 <FramePicker taskId={review.task_id} items={videoItems} frames={editFrames}
-                  selected={editFrame} disabled={busy} onSelect={setEditFrame} />
+                  selected={editFrame} disabled={busy} onSelect={setEditFrame}
+                  label={displayName(editTarget.char_key, anchorNames)} />
               </div>
               {anchorError && <p className="text-sm text-(--color-danger)">{anchorError}</p>}
             </div>
@@ -809,38 +797,97 @@ function ReviewWorkspace({ review, refresh }: { review: Review; refresh: () => P
           if (!open) setAnchorError("");
         }
       }}>
-        <DialogContent>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>新增角色</DialogTitle>
-            <DialogDescription className="sr-only">用当前集的一帧创建角色参照</DialogDescription>
+            <DialogDescription className="sr-only">从项目角色库选择角色并指定本集参照帧</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            <label className="block space-y-1 text-sm">
-              <span className="font-medium">角色名</span>
-              <Input autoFocus value={addName} maxLength={20} disabled={busy}
-                onChange={(event) => setAddName(event.target.value)} />
-            </label>
+            <div className="space-y-1">
+              <span className="text-sm font-medium">项目角色</span>
+              {anchorLibrary.isPending ? (
+                <p className="rounded-lg border p-3 text-sm text-muted-foreground">正在读取项目角色…</p>
+              ) : anchorLibrary.isError ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg border p-3 text-sm text-(--color-danger)">
+                  <span className="min-w-0 truncate">{errorMessage(anchorLibrary.error)}</span>
+                  <Button size="xs" variant="outline" disabled={anchorLibrary.isFetching}
+                    onClick={() => void anchorLibrary.refetch()}>重试</Button>
+                </div>
+              ) : libraryCharacters.length === 0 ? (
+                <p className="rounded-lg border p-3 text-sm text-muted-foreground">项目角色库还是空的</p>
+              ) : (
+                <div className="grid max-h-64 gap-2 overflow-y-auto rounded-lg border p-2 sm:grid-cols-2">
+                  {libraryCharacters.map((character) => {
+                    const exists = anchorExistsInActiveVideo(character.char_key);
+                    const selected = addName === character.char_key;
+                    return (
+                      <button key={character.char_key} type="button" disabled={busy || exists}
+                        aria-pressed={selected} onClick={() => chooseLibraryCharacter(character)}
+                        className={`flex min-w-0 items-start gap-2 rounded-md border p-2 text-left outline-offset-2 transition-colors focus-visible:outline-2 disabled:cursor-not-allowed disabled:opacity-50 ${
+                          selected ? "border-foreground bg-ui-muted" : "hover:bg-ui-muted"
+                        }`}>
+                        {character.latest ? (
+                          <img src={registryFrameImage(character.latest)} alt="" loading="lazy"
+                            className="size-12 shrink-0 rounded bg-ui-muted object-cover" />
+                        ) : (
+                          <span className="size-12 shrink-0 rounded bg-ui-muted" aria-hidden="true" />
+                        )}
+                        <span className="min-w-0 flex-1">
+                          <span className="flex min-w-0 items-center gap-1">
+                            <span className="truncate text-sm font-medium">{character.char_key}</span>
+                            {exists ? (
+                              <span className="shrink-0 text-[10px] text-muted-foreground">本集已有</span>
+                            ) : selected ? (
+                              <Check className="size-3.5 shrink-0" />
+                            ) : null}
+                          </span>
+                          {character.desc && (
+                            <span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">{character.desc}</span>
+                          )}
+                          {character.states.length > 0 && (
+                            <span className="mt-1 block space-y-0.5">
+                              {character.states.map((state) => (
+                                <span key={`${state.video_id}-${state.ep_no}`}
+                                  className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
+                                  <img src={registryFrameImage(state)} alt="" loading="lazy"
+                                    className="size-5 shrink-0 rounded object-cover" />
+                                  <span className="truncate">Ep{state.ep_no} 起 · {state.desc}</span>
+                                </span>
+                              ))}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
             <div className="space-y-1 text-sm">
               <span className="font-medium">参照帧</span>
               <FramePicker taskId={review.task_id} items={videoItems} frames={videoFrames}
-                selected={addFrame} disabled={busy} onSelect={setAddFrame} />
+                selected={addFrame} disabled={busy} onSelect={setAddFrame}
+                label={displayName(addName, anchorNames)} />
             </div>
-            <label className="block space-y-1 text-sm">
-              <span className="font-medium">描述</span>
-              <Textarea rows={2} maxLength={200} value={addDesc} disabled={busy}
-                onChange={(event) => setAddDesc(event.target.value)} />
-            </label>
             {anchorError && <p className="text-sm text-(--color-danger)">{anchorError}</p>}
           </div>
           <DialogFooter>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAddOpen(false)}>取消</Button>
             <Button size="sm" disabled={busy || !addName.trim() || !addFrame}
               onClick={() => void createAnchor()}>
-              创建
+              添加
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {review.show_id != null && (
+        <ShowReportDialog
+          showId={review.show_id}
+          open={reportOpen}
+          onOpenChange={setReportOpen}
+        />
+      )}
     </div>
   );
 }
@@ -860,13 +907,14 @@ function sceneAction(value: ReviewValue, item: ReviewItem, frameIndex: number): 
     .replace(/^第[\d一二三四五]+帧[（(][^）)]+[）)](?:可见)?[：:]?/, "");
 }
 
-function FramePicker({ taskId, items, frames, selected, disabled, onSelect }: {
+function FramePicker({ taskId, items, frames, selected, disabled, onSelect, label }: {
   taskId: number;
   items: ReviewItem[];
   frames: string[];
   selected: string;
   disabled: boolean;
   onSelect: (frame: string) => void;
+  label: string;
 }) {
   if (!frames.length) return null;
   return (
@@ -880,9 +928,9 @@ function FramePicker({ taskId, items, frames, selected, disabled, onSelect }: {
             className={`rounded-md outline-offset-2 focus-visible:outline-2 ${selected === frame ? "ring-2 ring-foreground" : "hover:opacity-80"}`}>
             <img src={videoFrameImage(taskId, items, frame)} alt="" loading="lazy"
               className="h-16 w-full rounded bg-ui-muted object-contain" />
-            <span className="mt-1 block truncate text-center text-[10px] text-muted-foreground tabular-nums">
-              {time ? `${time} 秒` : `第 ${index + 1} 帧`}
-            </span>
+            {label && (
+              <span className="mt-1 block truncate text-center text-[10px] text-muted-foreground">{label}</span>
+            )}
           </button>
         );
       })}

@@ -9,21 +9,31 @@ from __future__ import annotations
 
 import base64
 import logging
+import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.core.config import settings
-from app.pipeline.p2_analyze._llm import CardValidationError, chat_card
+from app.pipeline.p2_analyze._llm import chat_card
 from app.pipeline.p2_analyze.prompts import build_l1_messages
-from app.pipeline.p2_analyze.provider import ProviderError
+from app.pipeline.p2_analyze.provider import ConfigurationError
 from app.pipeline.p2_analyze.schemas import SceneCard
+from app.tasks.review_gate import ReviewAborted
 
 logger = logging.getLogger(__name__)
 
+# P1 低字幕场景落 5 帧、普通场景 4 帧（第一场景可能多一张开场联系表）；
+# 这里只是异常数据的读取上限，锚点采样仍按全部计划帧取参照图。
 MAX_FRAMES_PER_SCENE = 5
+# L1 每场景只送首/中/尾 3 帧：P1 的帧已按场景均匀采样，相邻帧信息高度重叠，
+# 三帧足以覆盖场景起止与中段变化，少发 1-2 张图直接降低 token 与响应耗时。
+MAX_L1_FRAMES_PER_SCENE = 3
+# 固定 3 路并发：GLM 在 3 路下稳定，再高容易触发限流；单集场景通常 3-8 个，
+# 不做外部配置，避免运行期被调高后拖慢整集或造成 429 重试。
+L1_SCENE_WORKERS = 3
 HIGH_OPENING_SCENES = 3
 MAX_ANCHOR_REFS = 3
 
@@ -77,12 +87,52 @@ def _image_data_url(data: bytes, suffix: str) -> str:
     return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
 
-def load_scene_frames(scene: dict, frames_dir: Path) -> tuple[list[tuple[str, str]], list[str]]:
-    """读取场景帧并转 data URL；缺失帧名单独返回，便于汇总告警。"""
+def _select_l1_frame_names(scene: dict) -> list[str]:
+    """按首/中/尾取帧名，交给 L1 送模型。
+
+    P1 的均匀采样让中间帧落在场景中段，首尾帧覆盖起止画面；跳过其余相邻帧
+    只会减少信息重叠，不会丢掉场景边界或中段变化。第一场景若带开场联系表，
+    联系表本身已覆盖开场变化，普通帧只保留首尾，避免挤掉联系表名额。
+    """
+
+    names = [Path(str(raw)).name for raw in scene.get("frames") or []]
+    names = [name for name in names if name]
+    hook_sheet = next((name for name in names if "hook_sheet" in name), None)
+    if hook_sheet is not None:
+        # 联系表用一张图覆盖开场节奏，普通帧只保留首尾即可覆盖场景边界。
+        ordinary = [name for name in names if name != hook_sheet]
+        selected = [hook_sheet]
+        for candidate in (ordinary[0] if ordinary else "", ordinary[-1] if ordinary else ""):
+            if candidate and candidate not in selected:
+                selected.append(candidate)
+        return selected
+
+    names = names[:MAX_FRAMES_PER_SCENE]
+    if len(names) <= MAX_L1_FRAMES_PER_SCENE:
+        return names
+    middle = len(names) // 2
+    selected: list[str] = []
+    for index in (0, middle, len(names) - 1):
+        if names[index] not in selected:
+            selected.append(names[index])
+    return selected
+
+
+def load_scene_frames(
+    scene: dict,
+    frames_dir: Path,
+    *,
+    frame_names: list[str] | None = None,
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """读取场景帧并转 data URL；缺失帧名单独返回，便于汇总告警。
+
+    frame_names 供 L1 传入精简后的帧名；锚点采样不传时保持读取全部计划帧。
+    """
 
     loaded: list[tuple[str, str]] = []
     missing: list[str] = []
-    for raw_name in list(scene.get("frames") or [])[:MAX_FRAMES_PER_SCENE]:
+    raw_names = frame_names if frame_names is not None else list(scene.get("frames") or [])
+    for raw_name in list(raw_names)[:MAX_FRAMES_PER_SCENE]:
         filename = Path(str(raw_name)).name
         path = frames_dir / filename
         if not filename or not path.is_file():
@@ -150,14 +200,25 @@ def _run_scene_task(
     client,
     scene_id: str,
     messages: list[dict],
+    on_done: Callable[[], None] | None = None,
 ) -> tuple[int, SceneCard | None, str | None]:
-    """工作线程只返回结果元组，不触碰共享 warnings；合并交给主线程。"""
+    """工作线程只返回结果元组，不触碰共享 warnings；合并交给主线程。
+
+    单场景的模型/校验/未知异常都收敛成返回值，避免一个场景拖垮整集；
+    ReviewAborted 是任务取消、ConfigurationError 是配置缺失，二者必须
+    立即上抛让编排层停止，不能被当成普通场景失败降级。
+    """
 
     try:
         card = chat_card(client, messages, SceneCard, context=f"{scene_id} 场景卡")
-    except (ProviderError, CardValidationError) as exc:
-        return index, None, str(exc)
-    return index, card, None
+        error = None
+    except (ReviewAborted, ConfigurationError):
+        raise
+    except Exception as exc:  # noqa: BLE001 单场景异常隔离，其它场景继续
+        card, error = None, str(exc)
+    if on_done is not None:
+        on_done()
+    return index, card, error
 
 
 def run_l1(
@@ -169,6 +230,8 @@ def run_l1(
     anchors: list[dict] | None = None,
     on_scene_done: Callable[[int, int], None] | None = None,
     review_notes: list[dict] | None = None,
+    executor: ThreadPoolExecutor | None = None,
+    abort_event: threading.Event | None = None,
 ) -> L1Outcome:
     """逐场景调用视觉模型；任何「无帧/视觉不可用」都返回 skipped 而不是抛错。
 
@@ -177,8 +240,16 @@ def run_l1(
     L1 观察。review_notes 是本集打回意见（[{scene_id, note}]）：命中场景在
     既有消息末尾追加一条意见，未命中场景的消息保持不变。
 
-    帧加载与消息组装先串行完成，再按 settings.l1_concurrency 并发调用模型：
-    单场景 40-90 秒的思考耗时下，串行跑完一集要 5-7 分钟。
+    帧加载与消息组装先串行完成，再固定 3 路并发调用模型：单场景 40-90 秒
+    的思考耗时下，串行跑完一集要 5-7 分钟。完成顺序不保证，但结果按提交
+    序号归并，l1.json 的场景顺序与串行版一致。取消（ReviewAborted）时
+    立即取消排队场景并把异常抛回，不等正在跑的模型请求结束。
+
+    项目并行模式会把多集的场景任务提交到同一个共享 executor：此时本函数
+    只取消自己提交的 future，不关闭共享池；共享池被编排层关闭导致的
+    CancelledError/RuntimeError 视为中止，避免被上层误判成单场景失败后
+    继续跑 L2。abort_event 由编排层在其它集失败时置位，用于在提交/等待
+    边界尽快退出。
     """
 
     scenes = select_l1_scenes(episode)
@@ -218,7 +289,11 @@ def run_l1(
     prepared: list[tuple[str, list[dict]]] = []
     for scene in scenes:
         scene_id = str(scene.get("id") or "")
-        frames, missing = load_scene_frames(scene, frames_root)
+        frames, missing = load_scene_frames(
+            scene,
+            frames_root,
+            frame_names=_select_l1_frame_names(scene),
+        )
         if missing:
             warnings.append(f"{scene_id} 缺少帧文件：{', '.join(missing)}")
         if not frames:
@@ -248,30 +323,94 @@ def run_l1(
             )
         prepared.append((scene_id, messages))
 
-    workers = settings.l1_concurrency if settings.l1_concurrency > 0 else 1
-    workers = min(workers, len(prepared))
+    workers = min(L1_SCENE_WORKERS, len(prepared))
     results: list[tuple[int, SceneCard | None, str | None]] = []
-    if workers <= 1:
-        # 单场景或显式关闭并发时不承担线程池开销
+    done_lock = threading.Lock()
+    done_count = 0
+
+    def _notify_scene_done() -> None:
+        nonlocal done_count
+        if on_scene_done is None:
+            return
+        # 回调可能由多个工作线程同时触发：锁内递增保证 done 准确，
+        # 同时把回调串行化，避免调用方拿到乱序或并发的进度事件。
+        with done_lock:
+            done_count += 1
+            on_scene_done(done_count, len(prepared))
+
+    if abort_event is not None and abort_event.is_set():
+        raise ReviewAborted()
+
+    # 共享 executor 由项目编排层创建与关闭；内部池只在本函数内建。
+    own_pool = executor is None
+    if own_pool and workers <= 1:
+        # 单场景（含全部场景无帧）时不承担线程池开销
         for index, (scene_id, messages) in enumerate(prepared):
-            results.append(_run_scene_task(index, client, scene_id, messages))
-            if on_scene_done is not None:
-                on_scene_done(index + 1, len(prepared))
+            results.append(
+                _run_scene_task(
+                    index, client, scene_id, messages, on_done=_notify_scene_done
+                )
+            )
     else:
         started = time.monotonic()
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        # 共享同一个 client：LLMClient 每次调用都新建 httpx.Client，
+        # 实例上只有只读配置，跨线程复用它不会共享连接或可变状态。
+        pool = (
+            executor
+            if executor is not None
+            else ThreadPoolExecutor(max_workers=workers, thread_name_prefix="l1-scene")
+        )
+        try:
             futures = [
-                pool.submit(_run_scene_task, index, client, scene_id, messages)
+                pool.submit(
+                    _run_scene_task,
+                    index,
+                    client,
+                    scene_id,
+                    messages,
+                    _notify_scene_done,
+                )
                 for index, (scene_id, messages) in enumerate(prepared)
             ]
-            # 完成顺序取决于响应快慢，组装前必须按提交序号恢复场景顺序；
-            # 进度回调也只在主线程按完成数触发，避免工作线程共享状态。
-            completed = 0
+        except RuntimeError:
+            # 编排层中止时会先关闭共享池；此时提交失败等价于任务中止，
+            # 不能按普通 L1 失败降级后继续跑 L2。
+            if abort_event is not None and abort_event.is_set():
+                raise ReviewAborted() from None
+            raise
+        try:
             for future in as_completed(futures):
+                if abort_event is not None and abort_event.is_set():
+                    for pending in futures:
+                        pending.cancel()
+                    raise ReviewAborted()
                 results.append(future.result())
-                completed += 1
-                if on_scene_done is not None:
-                    on_scene_done(completed, len(prepared))
+        except (ReviewAborted, ConfigurationError):
+            for pending in futures:
+                pending.cancel()
+            if own_pool:
+                pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        except CancelledError:
+            # 共享池被关闭时排队场景会以 CancelledError 结束，同样属于
+            # 整体中止；转成 ReviewAborted 让编排层跳过本集 L2。
+            for pending in futures:
+                pending.cancel()
+            if own_pool:
+                pool.shutdown(wait=False, cancel_futures=True)
+            raise ReviewAborted() from None
+        except BaseException:
+            # 取消/停止时不能等排在后面的场景全部跑完：立即取消未开始的任务，
+            # 已发出的模型请求无法中断，但异常要马上抛回编排层。
+            for pending in futures:
+                pending.cancel()
+            if own_pool:
+                pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            if own_pool:
+                pool.shutdown(wait=True)
+        # 完成顺序取决于响应快慢，组装前必须按提交序号恢复场景顺序。
         results.sort(key=lambda item: item[0])
         logger.info(
             "L1 场景并发完成：场景数=%d 并发度=%d 耗时=%.1fs",

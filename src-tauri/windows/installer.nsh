@@ -115,16 +115,48 @@ dtDataDirectoryClose:
   FindClose $R0
 dtDataDirectoryEmpty:
 
-  CreateDirectory "$APPDATA\com.dramatear.desktop"
-  FileOpen $0 "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp" w
+  ; 写两处：提权安装时 $APPDATA 可能落到管理员配置目录或被策略拦截，用户态后端读不到；
+  ; $INSTDIR 是用户刚选定的安装位置，且 frozen sidecar 会从 exe 所在目录兜底读取。
+  ; 先清错误标志，避免前面的目录遍历结果让 FileOpen 的 IfErrors 误判。
+  ClearErrors
+  CreateDirectory "$INSTDIR"
+  FileOpen $0 "$INSTDIR\data-location-choice.txt.tmp" w
+  IfErrors dtDataDirectoryWriteFailed
   FileWriteUTF16LE /BOM $0 "$DTDataDirectory"
   FileClose $0
+  ; FileClose 成功会清掉 FileWrite 的错误标志，磁盘满等写入失败只剩空文件，
+  ; 用文件大小兜底检测，避免把空选择当成功传给后端。
+  FileSize "$INSTDIR\data-location-choice.txt.tmp" $1
+  StrCmp $1 "0" dtDataDirectoryWriteFailed
+  IfErrors dtDataDirectoryWriteFailed
+  Rename "$INSTDIR\data-location-choice.txt.tmp" "$INSTDIR\data-location-choice.txt"
+  IfErrors dtDataDirectoryWriteFailed
+
+  CreateDirectory "$APPDATA\com.dramatear.desktop"
+  FileOpen $0 "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp" w
+  IfErrors dtDataDirectoryWriteFailed
+  FileWriteUTF16LE /BOM $0 "$DTDataDirectory"
+  FileClose $0
+  FileSize "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp" $1
+  StrCmp $1 "0" dtDataDirectoryWriteFailed
+  IfErrors dtDataDirectoryWriteFailed
   Rename "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp" "$APPDATA\com.dramatear.desktop\data-location-choice.txt"
+  IfErrors dtDataDirectoryWriteFailed
+
   DetailPrint "数据位置 / Data location: $DTDataDirectory"
   ; 写入成功后必须跳过下方的清理标签，否则刚保存的选择会被立即删除。
   Goto dtDataDirectoryUnchanged
 
+dtDataDirectoryWriteFailed:
+  ; 只清理半成品临时文件；另一路若已写成功，它的最终文件仍可让后端读到用户选择。
+  Delete "$INSTDIR\data-location-choice.txt.tmp"
+  Delete "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp"
+  MessageBox MB_ICONSTOP|MB_OK "无法写入数据位置选择，请重试或更换目录 / Failed to save data location, please retry"
+  Abort
+
 dtDataDirectoryClearChoice:
+  Delete "$INSTDIR\data-location-choice.txt"
+  Delete "$INSTDIR\data-location-choice.txt.tmp"
   Delete "$APPDATA\com.dramatear.desktop\data-location-choice.txt"
   Delete "$APPDATA\com.dramatear.desktop\data-location-choice.txt.tmp"
 dtDataDirectoryUnchanged:
@@ -147,6 +179,12 @@ FunctionEnd
   DetailPrint "关闭残留的本地服务"
   nsExec::ExecToLog 'taskkill /F /IM dramatear-backend.exe'
   Pop $0
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  ; 安装阶段写入的选择文件不在模板产物清单里，不先删掉会阻止卸载器移除 $INSTDIR。
+  Delete "$INSTDIR\data-location-choice.txt"
+  Delete "$INSTDIR\data-location-choice.txt.tmp"
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL

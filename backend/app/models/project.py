@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, String, func
+from sqlalchemy import JSON, DateTime, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -23,6 +23,8 @@ class Project(Base):
     status: Mapped[str] = mapped_column(
         String(20), default="draft", server_default="draft"
     )
+    # 拆解成功时按任务快照记录 L1–L4 实际模型，项目完成后仍可追溯由哪个模型产出
+    analyzed_models: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

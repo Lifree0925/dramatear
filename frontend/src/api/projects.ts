@@ -2,6 +2,7 @@
 
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { deleteJson, getJson, patchJson, postJson } from "./client";
+import type { LayerModelMap } from "../lib/format";
 import { useVideos, type VideoStatus } from "./videos";
 
 // 与后端 Project.status 取值一致：draft | ready | analyzing | done
@@ -28,6 +29,8 @@ export interface ProjectDetail {
   id: number;
   title: string;
   status: ProjectStatus;
+  /** 成功拆解后记录的各层模型；历史项目可能为空 */
+  analyzed_models?: LayerModelMap | null;
   videos: ProjectVideo[];
   created_at: string;
 }

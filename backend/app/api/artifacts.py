@@ -19,15 +19,20 @@ from sqlalchemy.orm import Session
 from app.api.tasks import STAGE_LABELS
 from app.core.config import settings
 from app.core.database import get_db
+from app.llm.resolve import resolve_layer
 from app.models.project import Project
 from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
+from app.tasks.snapshot import SnapshotSettingsSession
 
 router = APIRouter(tags=["artifacts"])
 
 _FRAME_NAME = re.compile(r"^[A-Za-z0-9._-]+\.jpg$")
 _VIDEO_MEDIA_TYPES = {".mp4": "video/mp4", ".webm": "video/webm"}
+_MODEL_LAYERS = ("L1", "L2", "L3", "L4")
+# P2 进度上报的 phase → 当前执行层；锚点提取也属于 L1 视觉模型
+_PHASE_LAYERS = {"anchors": "L1", "l1": "L1", "l2": "L2", "l3": "L3", "l4": "L4"}
 
 
 def _work_dir(video_id: int) -> Path:
@@ -66,6 +71,28 @@ def _require_project(db: Session, project_id: int) -> Project:
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
     return project
+
+
+def _task_layer_models(db: Session, task: Task) -> dict[str, str]:
+    """解析任务各层模型名；有快照时按快照，避免设置页改动误导进行中的任务。"""
+    snapshot = task.config_snapshot_json
+    source = (
+        SnapshotSettingsSession(snapshot)
+        if isinstance(snapshot, dict) and snapshot
+        else db
+    )
+    return {layer: resolve_layer(source, layer).model_name for layer in _MODEL_LAYERS}
+
+
+def _current_layer(task: Task) -> str | None:
+    """按进度明细判断当前工作层；非拆解阶段不显示模型。"""
+    if task.stage not in ("analyzing", "awaiting_review"):
+        return None
+    detail = task.progress_detail_json
+    if not isinstance(detail, dict):
+        return None
+    phase = detail.get("phase")
+    return _PHASE_LAYERS.get(phase) if isinstance(phase, str) else None
 
 
 def _cover_frame(payload: dict) -> str | None:
@@ -304,7 +331,12 @@ def get_task_detail(task_id: int, db: Session = Depends(get_db)) -> dict:
             .all()
         )
         project_payload = (
-            {"id": project.id, "title": project.title, "status": project.status}
+            {
+                "id": project.id,
+                "title": project.title,
+                "status": project.status,
+                "analyzed_models": project.analyzed_models,
+            }
             if project is not None
             else None
         )
@@ -313,12 +345,31 @@ def get_task_detail(task_id: int, db: Session = Depends(get_db)) -> dict:
             "has_l3": (cards_dir / "l3.json").is_file(),
             "has_l4": (cards_dir / "l4.json").is_file(),
         }
+        # AI 预审修不掉的问题要能随任务详情进入人工终审；文件缺失时保持旧结构
+        ai_review = _read_json(cards_dir / "ai_review.json")
+        if isinstance(ai_review, dict):
+            remaining = ai_review.get("remaining_issues")
+            try:
+                fixed_count = int(ai_review.get("fixed_count") or 0)
+            except (TypeError, ValueError):
+                fixed_count = 0
+            project_cards["ai_review"] = {
+                "repaired": bool(ai_review.get("repaired")),
+                "fixed_count": fixed_count,
+                "remaining_issues": (
+                    remaining if isinstance(remaining, list) else []
+                ),
+                "reviewed_at": ai_review.get("reviewed_at"),
+            }
     else:
         video = db.get(Video, task.video_id) if task.video_id is not None else None
         video_title = video.title if video is not None else ""
         videos = [video] if video is not None else []
         project_payload = None
         project_cards = {"has_l3": False, "has_l4": False}
+
+    layer_models = _task_layer_models(db, task)
+    current_layer = _current_layer(task)
 
     return {
         "id": task.id,
@@ -339,4 +390,8 @@ def get_task_detail(task_id: int, db: Session = Depends(get_db)) -> dict:
         "project": project_payload,
         "project_cards": project_cards,
         "show_id": _report_show_id(db, task),
+        # 各层模型供前端展示当前工作模型；current_model 是当前 phase 对应的那层
+        "current_models": layer_models,
+        "current_layer": current_layer,
+        "current_model": layer_models.get(current_layer) if current_layer else None,
     }

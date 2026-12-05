@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from app.core.config import settings
@@ -191,6 +193,8 @@ def _collect_anchor_frames(
     per_scene: list[list[tuple[str, str]]] = []
     for scene in scenes:
         frames, _missing = load_scene_frames(scene, frames_root)
+        # 联系表是合成拼图，不是真实画面，不能作为锚点提取的参照帧。
+        frames = [frame for frame in frames if "hook_sheet" not in frame[0]]
         if frames:
             per_scene.append(frames)
 
@@ -322,6 +326,13 @@ def analyze_episode_layers(
     progress=None,
     review_gate=None,
     review_notes: list[dict] | None = None,
+    prebuilt_anchors: tuple[list[dict], list[dict] | None] | None = None,
+    prebuilt_warnings: list[str] | None = None,
+    client_l1=None,
+    client_l2=None,
+    skip_anchor_review: bool = False,
+    l1_executor: ThreadPoolExecutor | None = None,
+    abort_event: threading.Event | None = None,
 ) -> dict:
     """对单集执行 L1→L2 并落盘 cards/l1.json、l2.json。
 
@@ -333,6 +344,13 @@ def analyze_episode_layers(
     锚点，供项目层合并注册表；单集调用保持默认参数时行为不变。
     progress/review_gate 由 Worker 注入：前者持续上报明细，后者在开关开启时
     停顿等待人工确认锚点。review_notes 是本集的人工打回意见，透传给 L1 定点修正。
+
+    项目并行模式由主线程预构建锚点并解析客户端：prebuilt_anchors 为
+    (本集锚点, L1 锚点)，提供时跳过锚点提取；prebuilt_warnings 是提取阶段的
+    告警，按原顺序并入 l1.json；client_l1/client_l2 提供时跳过 resolve_layer，
+    保证池线程不触碰快照 Session；skip_anchor_review 表示确认环节已由编排层
+    串行完成；l1_executor 让多集共享同一场景并发池；abort_event 用于在其它集
+    失败/取消后尽快停止本集，避免被通用异常兜底后继续跑 L2。
     """
 
     video_id = getattr(video, "id", None)
@@ -341,9 +359,13 @@ def analyze_episode_layers(
 
     episode, ep = _apply_episode_number(video_id, ep_no)
     # db 可能是快照伪 Session，必须用 get 读取而不是访问真实设置行；
-    # 单测会直接传 None，此时按开关关闭处理保持原行为。
-    settings_row = db.get(ModelSettings, 1) if db is not None else None
-    anchor_review = bool(getattr(settings_row, "anchor_review", False))
+    # 单测会直接传 None，此时按开关关闭处理保持原行为。并行模式下确认
+    # 已由主线程完成，不再读取 db，避免池线程访问快照 Session。
+    if skip_anchor_review:
+        anchor_review = False
+    else:
+        settings_row = db.get(ModelSettings, 1) if db is not None else None
+        anchor_review = bool(getattr(settings_row, "anchor_review", False))
     cards_dir = _work_dir(video_id) / "cards"
     cards_dir.mkdir(parents=True, exist_ok=True)
 
@@ -355,24 +377,35 @@ def analyze_episode_layers(
     l1_anchors: list[dict] | None = None
 
     # 文本层配置先解析：缺模型配置必须让 API 明确 409，而不是伪装成降级成功。
-    cfg_l2: EndpointConfig = resolve_layer(db, "L2")
-    client_l2 = LLMClient(cfg_l2)
+    if client_l2 is None:
+        cfg_l2: EndpointConfig = resolve_layer(db, "L2")
+        client_l2 = LLMClient(cfg_l2)
 
     try:
-        cfg_l1: EndpointConfig = resolve_layer(db, "L1")
-        client_l1 = LLMClient(cfg_l1)
-        if progress is not None:
-            progress(phase="anchors", message=f"Ep{ep} 提取角色锚点", ep=ep)
-        # 锚点库先于 L1：跨场景采样提取一次，失败只记 warning，L1 仍按
-        # 项目注册表锚点（若有）或无锚点逻辑继续。
-        episode_anchors, l1_anchors = _build_l1_anchors(
-            episode,
-            client=client_l1,
-            video_id=video_id,
-            ep=ep,
-            warnings=warnings,
-            known_characters=known_characters,
-        )
+        if client_l1 is None:
+            cfg_l1: EndpointConfig = resolve_layer(db, "L1")
+            client_l1 = LLMClient(cfg_l1)
+        if prebuilt_warnings:
+            # 锚点提取阶段的告警必须和串行版一样先于 L1 告警落进 l1.json
+            warnings.extend(prebuilt_warnings)
+        if prebuilt_anchors is not None:
+            episode_anchors = list(prebuilt_anchors[0] or [])
+            l1_anchors = prebuilt_anchors[1]
+        else:
+            if progress is not None:
+                progress(phase="anchors", message=f"Ep{ep} 提取角色锚点", ep=ep)
+            # 锚点库先于 L1：跨场景采样提取一次，失败只记 warning，L1 仍按
+            # 项目注册表锚点（若有）或无锚点逻辑继续。
+            episode_anchors, l1_anchors = _build_l1_anchors(
+                episode,
+                client=client_l1,
+                video_id=video_id,
+                ep=ep,
+                warnings=warnings,
+                known_characters=known_characters,
+            )
+        if abort_event is not None and abort_event.is_set():
+            raise ReviewAborted()
         if anchor_review and review_gate is not None:
             review_items = _review_anchor_items(
                 l1_anchors, known_characters, video_id=video_id
@@ -408,7 +441,24 @@ def analyze_episode_layers(
             )
             if progress is not None
             else None,
+            executor=l1_executor,
+            abort_event=abort_event,
         )
+        # 模型对 review 的自评偏保守：单人帧、已知角色同框都会被标红，
+        # 人工审核量远超需要。who 全部落在锚点库已知键内的场景由规则直接
+        # 免审；只有出现未知/陌生描述（模型认不出的人）才保留人工复核。
+        if l1_outcome.cards and l1_anchors:
+            known_keys = {
+                str(anchor.get("char_key") or "").strip()
+                for anchor in l1_anchors
+                if isinstance(anchor, dict)
+            }
+            if known_keys:
+                for card in l1_outcome.cards:
+                    if card.who and all(
+                        str(name).strip() in known_keys for name in card.who
+                    ):
+                        card.review = False
     except ConfigurationError:
         raise
     except ReviewAborted:
@@ -446,6 +496,9 @@ def analyze_episode_layers(
         },
     )
 
+    if abort_event is not None and abort_event.is_set():
+        # 其它集已取消/失败：不再发起本集 L2，避免取消后仍产生新卡片
+        raise ReviewAborted()
     if progress is not None:
         progress(phase="l2", message=f"Ep{ep} · 生成集卡", ep=ep)
     try:

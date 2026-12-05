@@ -3,19 +3,31 @@
 GET 永不返回 API Key 明文，只返回 has_api_key；PUT 中 Key 留空表示沿用旧值。
 """
 
+import time
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import bootstrap_dir, settings
 from app.core.database import get_db
 from app.core.storage import schedule_storage, storage_state
+from app.llm.errors import provider_error_message
+from app.models.model_service import ModelService
 from app.models.settings import ModelSettings
+from app.pipeline.p2_analyze.provider import (
+    ConfigurationError,
+    EndpointConfig,
+    ProviderError,
+    ping_model,
+)
 from app.schemas.settings import (
     EndpointIn,
     EndpointOut,
     ModelSettingsIn,
     ModelSettingsOut,
+    ModelTestOut,
 )
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -45,6 +57,10 @@ def _merge_layers(existing: dict[str, dict], incoming: dict[str, EndpointIn]) ->
             continue
         previous = existing.get(key)
         previous = previous if isinstance(previous, dict) else {}
+        if endpoint.service_id is not None:
+            # 只存引用，避免服务行与三件套副本双源漂移
+            merged[key] = {"service_id": endpoint.service_id}
+            continue
         merged[key] = {
             "base_url": endpoint.base_url.strip(),
             "api_key": endpoint.api_key or str(previous.get("api_key") or ""),
@@ -53,21 +69,40 @@ def _merge_layers(existing: dict[str, dict], incoming: dict[str, EndpointIn]) ->
     return merged
 
 
-def _endpoint_out(base_url: str, api_key: str, model_name: str) -> EndpointOut:
+def _endpoint_out(
+    base_url: str,
+    api_key: str,
+    model_name: str,
+    service_id: int | None = None,
+) -> EndpointOut:
     return EndpointOut(
         base_url=base_url or "",
         model_name=model_name or "",
         has_api_key=bool(api_key),
+        service_id=service_id,
     )
 
 
-def _to_out(row: ModelSettings) -> ModelSettingsOut:
+def _layer_out(db: Session, item: dict) -> EndpointOut:
+    service_id = item.get("service_id")
+    if isinstance(service_id, int) and not isinstance(service_id, bool):
+        service = db.get(ModelService, service_id)
+        if service is not None:
+            return _endpoint_out(
+                service.base_url, service.api_key, service.model_name, service.id
+            )
+        # 服务已删：运行时同样回落默认槽，这里也回显为空
+        return _endpoint_out("", "", "")
+    return _endpoint_out(
+        str(item.get("base_url") or ""),
+        str(item.get("api_key") or ""),
+        str(item.get("model_name") or ""),
+    )
+
+
+def _to_out(db: Session, row: ModelSettings) -> ModelSettingsOut:
     layers = {
-        key: _endpoint_out(
-            str(item.get("base_url") or ""),
-            str(item.get("api_key") or ""),
-            str(item.get("model_name") or ""),
-        )
+        key: _layer_out(db, item)
         for key, item in _load_layers(row.layer_overrides).items()
         if isinstance(item, dict)
     }
@@ -84,7 +119,7 @@ def _to_out(row: ModelSettings) -> ModelSettingsOut:
 
 @router.get("/model", response_model=ModelSettingsOut)
 def get_model_settings(db: Session = Depends(get_db)) -> ModelSettingsOut:
-    return _to_out(_get_or_create(db))
+    return _to_out(db, _get_or_create(db))
 
 
 @router.put("/model", response_model=ModelSettingsOut)
@@ -94,10 +129,19 @@ def put_model_settings(
     row = _get_or_create(db)
     existing_layers = _load_layers(row.layer_overrides)
 
-    row.default_base_url = payload.default_model.base_url.strip()
-    row.default_model_name = payload.default_model.model_name.strip()
-    if payload.default_model.api_key:
-        row.default_api_key = payload.default_model.api_key
+    # 有默认服务时主槽位由服务库唯一驱动：设置页保存 ASR/层覆盖时回传的
+    # 默认模型可能是旧草稿，直接写入会把刚同步的主槽位覆盖回去。
+    has_default_service = (
+        db.scalar(
+            select(ModelService.id).where(ModelService.is_default.is_(True)).limit(1)
+        )
+        is not None
+    )
+    if not has_default_service:
+        row.default_base_url = payload.default_model.base_url.strip()
+        row.default_model_name = payload.default_model.model_name.strip()
+        if payload.default_model.api_key:
+            row.default_api_key = payload.default_model.api_key
 
     row.asr_base_url = payload.asr.base_url.strip()
     row.asr_model_name = payload.asr.model_name.strip()
@@ -109,7 +153,45 @@ def put_model_settings(
 
     db.commit()
     db.refresh(row)
-    return _to_out(row)
+    return _to_out(db, row)
+
+
+@router.post("/model/test", response_model=ModelTestOut)
+def test_model_settings(
+    payload: ModelSettingsIn, db: Session = Depends(get_db)
+) -> ModelTestOut:
+    """用表单草稿做一次最小探活；不写库，Key 只用于本次请求头。"""
+    endpoint = payload.default_model
+    base_url = endpoint.base_url.strip()
+    model_name = endpoint.model_name.strip()
+    api_key = (endpoint.api_key or "").strip()
+
+    if not base_url:
+        return ModelTestOut(ok=False, error="请填写 Base URL")
+    if not model_name:
+        return ModelTestOut(ok=False, error="请填写模型名")
+    if not api_key:
+        row = db.get(ModelSettings, SETTINGS_ID)
+        api_key = str(row.default_api_key or "").strip() if row is not None else ""
+        if not api_key:
+            return ModelTestOut(ok=False, error="未配置 API Key")
+
+    started = time.perf_counter()
+    try:
+        model = ping_model(
+            EndpointConfig(
+                base_url=base_url, api_key=api_key, model_name=model_name
+            ),
+            timeout=20.0,
+        )
+    except ConfigurationError as exc:
+        return ModelTestOut(ok=False, error=str(exc))
+    except ProviderError as exc:
+        return ModelTestOut(ok=False, error=provider_error_message(exc))
+
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    return ModelTestOut(ok=True, latency_ms=latency_ms, model=model, error=None)
+
 
 class StorageLocationIn(BaseModel):
     path: str

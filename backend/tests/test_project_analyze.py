@@ -24,6 +24,7 @@ from app.api import tasks as tasks_api
 from app.core.config import settings
 from app.core.database import Base, get_db, make_engine
 from app.models.project import Project
+from app.models.settings import ModelSettings
 from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
@@ -52,7 +53,7 @@ from app.pipeline.p2_analyze.schemas import (
 )
 from app.pipeline.p3_render.render import render_project_report
 from app.pipeline.p4_library.library import build_show
-from app.tasks.snapshot import SnapshotSettingsSession
+from app.tasks.snapshot import SnapshotSettingsSession, capture_model_snapshot
 from app.tasks.worker import TaskWorker
 
 
@@ -172,6 +173,8 @@ def _install_fake_llm(
     fail_model: type | None = None,
     anchor_prompts: list[str] | None = None,
     l34_prompts: list[tuple[str, str]] | None = None,
+    ai_issues: list[dict] | None = None,
+    repaired_show_note: str = "",
 ) -> None:
     class FakeLLMClient:
         def __init__(self, cfg) -> None:
@@ -189,6 +192,8 @@ def _install_fake_llm(
                 )
             if fail_model is not None and model is fail_model:
                 raise ProviderError(f"模拟 {model.__name__} 调用失败")
+            if model.__name__ == "AiReviewResult":
+                return {"issues": ai_issues or []}
             if model is AnchorLibrary:
                 return [
                     {
@@ -221,7 +226,15 @@ def _install_fake_llm(
             if model is ArcCard:
                 return _arc_card()
             if model is ShowCard:
-                return _show_card()
+                card = _show_card()
+                if repaired_show_note and any(
+                    "AI 预审发现以下问题" in str(message.get("content"))
+                    for message in messages
+                ):
+                    card = card.model_copy(
+                        update={"hook_distribution_note": repaired_show_note}
+                    )
+                return card
             raise AssertionError(f"未知卡片类型：{model}")
 
     monkeypatch.setattr(
@@ -513,7 +526,9 @@ def test_analyze_project_reuses_and_accumulates_character_registry(
 # ---------- Worker 质量门 ----------
 
 
-def _add_project_task(engine, project_id: int) -> int:
+def _add_project_task(
+    engine, project_id: int, *, snapshot: dict | None = None
+) -> int:
     with Session(engine) as db:
         task = Task(
             video_id=None,
@@ -521,7 +536,7 @@ def _add_project_task(engine, project_id: int) -> int:
             status="pending",
             stage="preprocessing",
             progress=0,
-            config_snapshot_json={},
+            config_snapshot_json=snapshot or {},
         )
         db.add(task)
         db.commit()
@@ -583,6 +598,91 @@ def test_worker_project_waits_for_report_review(
     assert item["project_id"] == project_id
     assert item["video_title"] == "双集测试剧"
     assert item["show_id"] is None
+
+
+def test_worker_applies_ai_pre_review_fix(
+    engine, session_factory, monkeypatch
+) -> None:
+    project_id, video_ids = _create_project(engine)
+    for ep, video_id in enumerate(video_ids, start=1):
+        _prepare_episode(video_id, ep)
+        # fixture 的帧名固定为 EP1 视角；补齐本集证据帧，避免预审规则误报
+        frames = settings.data_dir / "work" / str(video_id) / "frames"
+        (frames / f"ep{ep}_s1_0.jpg").write_bytes(b"fake-jpeg")
+    task_id = _add_project_task(engine, project_id)
+    calls: list[str] = []
+    _install_fake_llm(
+        monkeypatch,
+        calls,
+        ai_issues=[
+            {
+                "layer": "L4",
+                "field": "hook_distribution_note",
+                "detail": "缺少口径说明",
+                "fix_suggestion": "补充说明",
+            }
+        ],
+        repaired_show_note="AI 预审修复标记",
+    )
+
+    assert TaskWorker(session_factory=session_factory).run_once() is True
+
+    task = _read_task(session_factory, task_id)
+    assert (task.status, task.stage) == ("waiting", "awaiting_report_review")
+    assert task.progress_detail_json["message"] == (
+        "AI 预审完成：1 项已修复，0 项待人工复核"
+    )
+    assert task.progress_detail_json["ai_review"]["remaining_issues"] == []
+
+    cards_dir = project_cards_dir(project_id)
+    l4 = json.loads((cards_dir / "l4.json").read_text(encoding="utf-8"))
+    assert l4["hook_distribution_note"] == "AI 预审修复标记"
+    review = json.loads(
+        (cards_dir / "ai_review.json").read_text(encoding="utf-8")
+    )
+    assert review["repaired"] is True
+    assert review["fixed_count"] == 1
+
+
+def test_worker_project_records_analyzed_models(
+    engine, session_factory, monkeypatch
+) -> None:
+    project_id, video_ids = _create_project(engine)
+    for ep, video_id in enumerate(video_ids, start=1):
+        _prepare_episode(video_id, ep)
+    with Session(engine) as db:
+        db.add(
+            ModelSettings(
+                id=1,
+                default_base_url="https://text.example/v1",
+                default_api_key="text-key",
+                default_model_name="text-model",
+                layer_overrides={
+                    "L1": {
+                        "base_url": "https://vision.example/v1",
+                        "api_key": "vision-key",
+                        "model_name": "vision-model",
+                    },
+                    # 只填模型名时其余字段回落默认槽
+                    "L3": {"model_name": "arc-model"},
+                },
+            )
+        )
+        db.commit()
+        snapshot = capture_model_snapshot(db)
+    _add_project_task(engine, project_id, snapshot=snapshot)
+    _install_fake_llm(monkeypatch, [])
+
+    assert TaskWorker(session_factory=session_factory).run_once() is True
+
+    with session_factory() as db:
+        project = db.get(Project, project_id)
+        assert project.analyzed_models == {
+            "L1": "vision-model",
+            "L2": "text-model",
+            "L3": "arc-model",
+            "L4": "text-model",
+        }
 
 
 def test_worker_realigns_legacy_episodes_before_skipping_analysis(

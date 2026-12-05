@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clapperboard,
+  Cpu,
   Pencil,
   Sparkles,
   Trash2,
@@ -42,7 +43,7 @@ import {
   useRenameProject,
   type ProjectVideo,
 } from "../api/projects";
-import { errorMessage, formatDateTime } from "../lib/format";
+import { errorMessage, formatDateTime, formatLayerModels } from "../lib/format";
 import { formatDuration, latestTaskFor, mediaUrl } from "../lib/media";
 
 export default function ProjectPage() {
@@ -58,6 +59,7 @@ export default function ProjectPage() {
   const deleteProject = useDeleteProject(projectId);
   const addVideo = useAddVideoToProject();
   const createProjectTask = useCreateProjectTask(projectId);
+  const analyzedModels = formatLayerModels(project?.analyzed_models);
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [title, setTitle] = useState("");
@@ -152,6 +154,15 @@ export default function ProjectPage() {
               {videos.length}/{PROJECT_CAPACITY} 集
             </span>
             <span>{formatDateTime(project.created_at)}</span>
+            {analyzedModels && (
+              <span
+                className="inline-flex min-w-0 items-center gap-1"
+                title={`拆解模型：${analyzedModels}`}
+              >
+                <Cpu className="size-3.5 shrink-0" />
+                <span className="truncate">拆解模型：{analyzedModels}</span>
+              </span>
+            )}
           </span>
         ) : undefined
       }

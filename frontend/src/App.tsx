@@ -78,11 +78,7 @@ export default function App() {
               <span className="text-[15px] font-semibold tracking-tight">DramaTear</span>
             </Link>
             <div className="ml-auto">
-              <ThemeToggle
-                theme={theme}
-                onToggle={toggleTheme}
-                side="bottom"
-              />
+              <ThemeToggle theme={theme} onToggle={toggleTheme} />
             </div>
           </header>
         )}
@@ -192,11 +188,7 @@ export default function App() {
                 <span className="size-1.5 rounded-full bg-(--color-success)" aria-hidden="true" />
                 本地工作区
               </span>
-              <ThemeToggle
-                theme={theme}
-                onToggle={toggleTheme}
-                side="top"
-              />
+              <ThemeToggle theme={theme} onToggle={toggleTheme} />
             </div>
           </DialogPrimitive.Content>
         </DialogPrimitive.Portal>

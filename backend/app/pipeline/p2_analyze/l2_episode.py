@@ -87,4 +87,7 @@ def run_l2(
         ep = int(episode.get("ep") or 1)
     except (TypeError, ValueError):
         ep = 1
-    return chat_card(client, messages, EpisodeCard, context=f"EP{ep} 集卡")
+    # L2 缺失会让 L3/L4 全部跳过，校验失败时值得再走一次修复专家
+    return chat_card(
+        client, messages, EpisodeCard, context=f"EP{ep} 集卡", auto_repair=True
+    )

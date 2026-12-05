@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +20,7 @@ from app.api import artifacts as artifacts_api
 from app.core.config import settings
 from app.core.database import Base, get_db, make_engine
 from app.models.project import Project
+from app.models.settings import ModelSettings
 from app.models.task import Task
 from app.models.video import Video
 
@@ -98,6 +100,7 @@ def _add_task(
     status: str = "running",
     stage: str = "analyzing",
     progress: int = 62,
+    progress_detail: dict | None = None,
 ) -> int:
     with Session(engine) as db:
         task = Task(
@@ -106,6 +109,7 @@ def _add_task(
             status=status,
             stage=stage,
             progress=progress,
+            progress_detail_json=progress_detail or {},
         )
         db.add(task)
         db.commit()
@@ -158,6 +162,13 @@ def test_frame_served_and_traversal_rejected(client, engine, data_dir: Path) -> 
     assert ok.status_code == 200
     assert ok.headers["content-type"] == "image/jpeg"
     assert ok.content == b"\xff\xd8fake-jpeg"
+
+    # 锚点裁剪图与抽帧同目录，文件名必须能通过帧接口的字符集校验
+    crop = frame.parent / "anchor_C_ep2.jpg"
+    crop.write_bytes(b"\xff\xd8anchor-jpeg")
+    crop_ok = client.get("/api/videos/1/frames/anchor_C_ep2.jpg")
+    assert crop_ok.status_code == 200
+    assert crop_ok.content == b"\xff\xd8anchor-jpeg"
 
     # 编码过的斜杠/反斜杠与不存在的文件名都必须被拒绝，不能读到 frames 目录外
     for name in ("..%2Fdramatear.db", "..%5Cdramatear.db", "a%2Fb.jpg", "x.jpg"):
@@ -334,9 +345,9 @@ def test_project_task_detail_aggregates_videos(
         "id": project_id,
         "title": "别爱上恶魔",
         "status": "analyzing",
+        "analyzed_models": None,
     }
     assert data["project_cards"] == {"has_l3": False, "has_l4": False}
-
     assert [video["id"] for video in data["videos"]] == [4, 3]
     assert [video["ep_no"] for video in data["videos"]] == [1, 2]
     first, second = data["videos"]
@@ -361,6 +372,110 @@ def test_project_task_detail_aggregates_videos(
     not_found = client.get("/api/tasks/999/detail")
     assert not_found.status_code == 404
     assert not_found.json()["detail"] == "任务不存在"
+
+
+def test_project_task_detail_includes_ai_review_summary(
+    client, engine, data_dir: Path
+) -> None:
+    project_id = _add_project(engine)
+    task_id = _add_task(engine, project_id=project_id)
+    remaining = [
+        {
+            "layer": "L3",
+            "field": "debts[0]",
+            "detail": "L2 中没有对应立债",
+            "fix": "删除该债",
+        }
+    ]
+    _write_json(
+        data_dir / "work" / f"project_{project_id}" / "cards" / "ai_review.json",
+        {
+            "repaired": False,
+            "fixed_count": 0,
+            "remaining_issues": remaining,
+            "reviewed_at": "2026-12-05T00:00:00+00:00",
+        },
+    )
+
+    data = client.get(f"/api/tasks/{task_id}/detail").json()
+
+    assert data["project_cards"]["ai_review"] == {
+        "repaired": False,
+        "fixed_count": 0,
+        "remaining_issues": remaining,
+        "reviewed_at": "2026-12-05T00:00:00+00:00",
+    }
+
+
+def test_task_detail_exposes_current_and_analyzed_models(client, engine) -> None:
+    with Session(engine) as db:
+        db.add(
+            ModelSettings(
+                id=1,
+                default_base_url="https://text.example/v1",
+                default_api_key="text-key",
+                default_model_name="text-model",
+                layer_overrides={
+                    "L1": {
+                        "base_url": "https://vision.example/v1",
+                        "api_key": "vision-key",
+                        "model_name": "vision-model",
+                    }
+                },
+            )
+        )
+        db.commit()
+    project_id = _add_project(engine, status="analyzing")
+    _add_video(engine, video_id=1, project_id=project_id, ep_no=1)
+    task_id = _add_task(
+        engine, project_id=project_id, progress_detail={"phase": "l1"}
+    )
+
+    data = client.get(f"/api/tasks/{task_id}/detail").json()
+    assert data["current_models"] == {
+        "L1": "vision-model",
+        "L2": "text-model",
+        "L3": "text-model",
+        "L4": "text-model",
+    }
+    assert (data["current_layer"], data["current_model"]) == ("L1", "vision-model")
+
+    # 等待锚点确认仍属于 L1 阶段，继续显示视觉模型
+    with Session(engine) as db:
+        db.execute(
+            update(Task)
+            .where(Task.id == task_id)
+            .values(
+                stage="awaiting_review",
+                progress_detail_json={"phase": "anchors"},
+            )
+        )
+        db.commit()
+    data = client.get(f"/api/tasks/{task_id}/detail").json()
+    assert data["current_model"] == "vision-model"
+
+    # 完成后不再有“当前模型”，改由项目记录带出拆解模型
+    with Session(engine) as db:
+        db.get(Project, project_id).analyzed_models = {
+            "L1": "vision-model",
+            "L2": "text-model",
+            "L3": "text-model",
+            "L4": "text-model",
+        }
+        db.execute(
+            update(Task)
+            .where(Task.id == task_id)
+            .values(stage="done", status="done", progress_detail_json={})
+        )
+        db.commit()
+    data = client.get(f"/api/tasks/{task_id}/detail").json()
+    assert data["current_model"] is None
+    assert data["project"]["analyzed_models"] == {
+        "L1": "vision-model",
+        "L2": "text-model",
+        "L3": "text-model",
+        "L4": "text-model",
+    }
 
 
 # ---------- 鉴权 ----------

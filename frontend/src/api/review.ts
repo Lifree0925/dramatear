@@ -54,6 +54,31 @@ export interface Review {
   legacy: boolean;
 }
 
+export interface ReviewAnchorAppearance {
+  video_id: number;
+  ep_no?: number | null;
+  ref_frame: string;
+}
+
+export interface ReviewAnchorState {
+  ep_no: number;
+  video_id: number;
+  desc: string;
+  ref_frame: string;
+}
+
+export interface ReviewAnchorLibraryCharacter {
+  char_key: string;
+  desc: string;
+  appearances: ReviewAnchorAppearance[];
+  states: ReviewAnchorState[];
+  latest: { video_id: number; ref_frame: string } | null;
+}
+
+export interface ReviewAnchorLibrary {
+  characters: ReviewAnchorLibraryCharacter[];
+}
+
 export type ReviewSubmitResult =
   | { mode: "repair"; task_id: number }
   | { mode: "published"; show_id: number };
@@ -72,6 +97,10 @@ export function reviewPath(taskId: number): string {
 
 export function getReview(taskId: number): Promise<Review> {
   return getJson(reviewPath(taskId));
+}
+
+export function getReviewAnchorLibrary(taskId: number): Promise<ReviewAnchorLibrary> {
+  return getJson(`${reviewPath(taskId)}/anchor-library`);
 }
 
 export function updateReview(taskId: number, update: ReviewUpdate): Promise<Review> {

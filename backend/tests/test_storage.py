@@ -3,6 +3,7 @@
 import os
 import json
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -156,6 +157,86 @@ def test_installer_choice_on_fresh_install_uses_bootstrap_as_migration_source(
     state = storage_state(bootstrap)
     assert state["active_path"] == str(bootstrap)
     assert state["pending_path"] == str(target)
+
+
+def test_installer_choice_next_to_sidecar_triggers_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bootstrap = tmp_path / "bootstrap"
+    install_dir = tmp_path / "install"
+    target = tmp_path / "用户数据"
+    bootstrap.mkdir()
+    install_dir.mkdir()
+    target.mkdir()
+    (bootstrap / "sample.txt").write_text("sample", encoding="utf-8")
+    (install_dir / "data-location-choice.txt").write_text(str(target), encoding="utf-16")
+    monkeypatch.setattr(sys, "executable", str(install_dir / "dramatear-backend.exe"))
+
+    state = storage_state(bootstrap)
+    assert state["active_path"] == str(bootstrap)
+    assert state["pending_path"] == str(target)
+    active, locks = migrate_pending_storage(bootstrap, lock_data_directory)
+    try:
+        assert active == target
+        assert (target / "sample.txt").read_text(encoding="utf-8") == "sample"
+        assert not (install_dir / "data-location-choice.txt").exists()
+    finally:
+        for lock in locks:
+            os.close(lock)
+
+
+def test_migration_clears_choices_from_bootstrap_and_install_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bootstrap = tmp_path / "bootstrap"
+    install_dir = tmp_path / "install"
+    source = tmp_path / "现有数据"
+    target = tmp_path / "新数据"
+    for path in (bootstrap, install_dir, source, target):
+        path.mkdir()
+    with sqlite3.connect(source / "dramatear.db") as db:
+        db.execute("CREATE TABLE marker (id INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO marker VALUES (1)")
+    (bootstrap / "data-location.json").write_text(
+        json.dumps({"active_path": str(source), "pending_path": None, "error": None}),
+        encoding="utf-8",
+    )
+    (bootstrap / "data-location-choice.txt").write_text(str(target), encoding="utf-16")
+    (install_dir / "data-location-choice.txt").write_text(str(target), encoding="utf-16")
+    monkeypatch.setattr(sys, "executable", str(install_dir / "dramatear-backend.exe"))
+
+    active, locks = migrate_pending_storage(bootstrap, lock_data_directory)
+    try:
+        assert active == target
+        assert not (bootstrap / "data-location-choice.txt").exists()
+        assert not (install_dir / "data-location-choice.txt").exists()
+    finally:
+        for lock in locks:
+            os.close(lock)
+
+
+def test_matching_choice_is_cleared_from_both_locations_without_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bootstrap = tmp_path / "bootstrap"
+    install_dir = tmp_path / "install"
+    bootstrap.mkdir()
+    install_dir.mkdir()
+    (install_dir / "dramatear-backend.exe").write_bytes(b"")
+    monkeypatch.setattr(sys, "executable", str(install_dir / "dramatear-backend.exe"))
+    for folder in (bootstrap, install_dir):
+        (folder / "data-location-choice.txt").write_text(
+            str(bootstrap.resolve()), encoding="utf-16"
+        )
+
+    active, locks = migrate_pending_storage(bootstrap, lock_data_directory)
+    try:
+        assert active == bootstrap.resolve()
+        assert not (bootstrap / "data-location-choice.txt").exists()
+        assert not (install_dir / "data-location-choice.txt").exists()
+    finally:
+        for lock in locks:
+            os.close(lock)
 
 
 def test_installer_choice_migrates_from_existing_custom_active_directory(

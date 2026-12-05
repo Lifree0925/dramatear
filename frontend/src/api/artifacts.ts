@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, getJson } from "./client";
+import type { LayerModelMap } from "../lib/format";
 import { taskKeys, type ProgressDetail, type TaskStage } from "./tasks";
 
 const ARTIFACT_STALE_TIME = 30_000;
@@ -31,6 +32,7 @@ export interface TaskDetailProject {
   id: number;
   title: string;
   status?: string;
+  analyzed_models?: LayerModelMap | null;
   [key: string]: unknown;
 }
 
@@ -57,6 +59,11 @@ export interface TaskDetail {
   project: TaskDetailProject | null;
   project_cards: ProjectCardsState | null;
   show_id: number | null;
+  /** 各层模型名（L1–L4），用于完成后追溯 */
+  current_models?: LayerModelMap | null;
+  current_layer?: string | null;
+  /** 当前 phase 实际在工作层的模型名 */
+  current_model?: string | null;
   [key: string]: unknown;
 }
 

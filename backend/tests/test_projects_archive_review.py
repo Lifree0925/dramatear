@@ -129,8 +129,32 @@ def test_project_crud_contract_and_empty_title(engine) -> None:
     assert rows[0]["video_count"] == 0
 
     detail = client.get(f"/api/projects/{body['id']}").json()
-    assert set(detail) == {"id", "title", "status", "videos", "created_at"}
+    assert set(detail) == {
+        "id",
+        "title",
+        "status",
+        "analyzed_models",
+        "videos",
+        "created_at",
+    }
+    assert detail["analyzed_models"] is None
     assert detail["videos"] == []
+
+    with Session(engine) as db:
+        db.get(Project, body["id"]).analyzed_models = {
+            "L1": "vision-model",
+            "L2": "text-model",
+            "L3": "text-model",
+            "L4": "text-model",
+        }
+        db.commit()
+    detail = client.get(f"/api/projects/{body['id']}").json()
+    assert detail["analyzed_models"] == {
+        "L1": "vision-model",
+        "L2": "text-model",
+        "L3": "text-model",
+        "L4": "text-model",
+    }
 
     missing = client.get("/api/projects/9999")
     assert missing.status_code == 404

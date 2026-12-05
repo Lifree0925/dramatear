@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
@@ -445,6 +446,418 @@ def test_merge_into_registry_accumulates_and_dedupes(tmp_path: Path) -> None:
     assert by_key["角色A"]["desc"] == ANCHORS[0]["desc"]
 
 
+def _merge_anchor(
+    registry_path: Path,
+    *,
+    char_key: str = "角色A",
+    desc: str,
+    video_id: int,
+    ep_no: int,
+    ref_frame: str = "ref.jpg",
+) -> None:
+    char_anchors.merge_into_registry(
+        registry_path,
+        [{"char_key": char_key, "desc": desc, "ref_frame": ref_frame}],
+        video_id,
+        ep_no,
+    )
+
+
+def test_merge_into_registry_creates_initial_state(tmp_path: Path) -> None:
+    registry_path = _registry_file(tmp_path)
+
+    char_anchors.merge_into_registry(registry_path, ANCHORS, 11, 1)
+
+    payload = json.loads(registry_path.read_text(encoding="utf-8"))
+    by_key = {item["char_key"]: item for item in payload["characters"]}
+    assert by_key["角色A"]["states"] == [
+        {
+            "ep_no": 1,
+            "video_id": 11,
+            "desc": ANCHORS[0]["desc"],
+            "ref_frame": ANCHORS[0]["ref_frame"],
+        }
+    ]
+    assert by_key["角色A"]["desc"] == ANCHORS[0]["desc"]
+
+
+def test_merge_into_registry_similar_desc_keeps_state(tmp_path: Path) -> None:
+    registry_path = _registry_file(tmp_path)
+    _merge_anchor(
+        registry_path,
+        desc="长发眼镜女生，棕色毛衣",
+        video_id=11,
+        ep_no=1,
+        ref_frame="ep1_ref.jpg",
+    )
+
+    # 同一造型的措辞微调不应记成新状态，只追加 appearance
+    _merge_anchor(
+        registry_path,
+        desc="长发眼镜女生，棕色毛衣，戴黑框眼镜",
+        video_id=12,
+        ep_no=2,
+        ref_frame="ep2_ref.jpg",
+    )
+
+    payload = json.loads(registry_path.read_text(encoding="utf-8"))
+    entry = payload["characters"][0]
+    assert len(entry["states"]) == 1
+    assert entry["desc"] == "长发眼镜女生，棕色毛衣"
+    assert [(item["video_id"], item["ep_no"]) for item in entry["appearances"]] == [
+        (11, 1),
+        (12, 2),
+    ]
+
+
+def test_merge_into_registry_different_desc_adds_state(tmp_path: Path) -> None:
+    registry_path = _registry_file(tmp_path)
+    _merge_anchor(
+        registry_path,
+        desc="长发眼镜女生，棕色毛衣",
+        video_id=11,
+        ep_no=1,
+        ref_frame="ep1_ref.jpg",
+    )
+
+    # 换装/身份变化：描述实质不同，记新状态并让顶层描述跟随最新状态
+    _merge_anchor(
+        registry_path,
+        desc="华丽礼服女性，盘发镶钻头饰",
+        video_id=12,
+        ep_no=3,
+        ref_frame="ep3_ref.jpg",
+    )
+
+    payload = json.loads(registry_path.read_text(encoding="utf-8"))
+    entry = payload["characters"][0]
+    assert entry["desc"] == "华丽礼服女性，盘发镶钻头饰"
+    assert entry["states"] == [
+        {
+            "ep_no": 1,
+            "video_id": 11,
+            "desc": "长发眼镜女生，棕色毛衣",
+            "ref_frame": "ep1_ref.jpg",
+        },
+        {
+            "ep_no": 3,
+            "video_id": 12,
+            "desc": "华丽礼服女性，盘发镶钻头饰",
+            "ref_frame": "ep3_ref.jpg",
+        },
+    ]
+
+
+def test_merge_into_registry_same_episode_skips_state_detection(
+    tmp_path: Path,
+) -> None:
+    registry_path = _registry_file(tmp_path)
+    _merge_anchor(
+        registry_path,
+        desc="长发眼镜女生，棕色毛衣",
+        video_id=11,
+        ep_no=1,
+        ref_frame="ep1_ref.jpg",
+    )
+    _merge_anchor(
+        registry_path,
+        desc="华丽礼服女性，盘发镶钻头饰",
+        video_id=12,
+        ep_no=2,
+        ref_frame="ep2_ref.jpg",
+    )
+
+    # 同一集缓存复用/续跑：即使描述再不同也不能再记节点或改顶层描述
+    _merge_anchor(
+        registry_path,
+        desc="完全不同的陌生造型",
+        video_id=12,
+        ep_no=2,
+        ref_frame="ep2_other.jpg",
+    )
+
+    payload = json.loads(registry_path.read_text(encoding="utf-8"))
+    entry = payload["characters"][0]
+    assert len(entry["states"]) == 2
+    assert entry["desc"] == "华丽礼服女性，盘发镶钻头饰"
+    assert [(item["video_id"], item["ep_no"]) for item in entry["appearances"]] == [
+        (11, 1),
+        (12, 2),
+    ]
+
+
+def test_load_known_characters_uses_state_at_episode(tmp_path: Path) -> None:
+    registry_path = _registry_file(tmp_path)
+    _merge_anchor(
+        registry_path,
+        desc="长发眼镜女生，棕色毛衣",
+        video_id=11,
+        ep_no=1,
+        ref_frame="ep1_ref.jpg",
+    )
+    _merge_anchor(
+        registry_path,
+        desc="华丽礼服女性，盘发镶钻头饰",
+        video_id=12,
+        ep_no=3,
+        ref_frame="ep3_ref.jpg",
+    )
+
+    at_ep2 = char_anchors.load_known_characters(registry_path, ep=2)
+    assert at_ep2[0]["desc"] == "长发眼镜女生，棕色毛衣"
+    assert at_ep2[0]["states"][0]["ep_no"] == 1
+
+    at_ep3 = char_anchors.load_known_characters(registry_path, ep=3)
+    assert at_ep3[0]["desc"] == "华丽礼服女性，盘发镶钻头饰"
+
+    # 不传集号保持旧口径：顶层描述就是最新状态
+    default = char_anchors.load_known_characters(registry_path)
+    assert default[0]["desc"] == "华丽礼服女性，盘发镶钻头饰"
+
+
+def test_load_known_characters_falls_back_to_top_desc_without_states(
+    tmp_path: Path,
+) -> None:
+    registry_path = _registry_file(tmp_path)
+    registry_path.parent.mkdir(parents=True)
+    registry_path.write_text(
+        json.dumps(
+            {
+                "project_id": 1,
+                "characters": [
+                    {
+                        "char_key": "角色A",
+                        "desc": "旧格式描述",
+                        "appearances": [
+                            {
+                                "video_id": 11,
+                                "ep_no": 1,
+                                "ref_frame": "ep1_ref.jpg",
+                            }
+                        ],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    known = char_anchors.load_known_characters(registry_path, ep=2)
+
+    assert known[0]["desc"] == "旧格式描述"
+    assert known[0]["states"] == []
+
+
+def test_resolve_known_frames_filters_by_episode(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    _write_frame(tmp_path, 11, "ep1_ref.jpg", b"ep1-frame")
+    _write_frame(tmp_path, 12, "ep3_ref.jpg", b"ep3-frame")
+    registry_path = _registry_file(tmp_path)
+    _merge_anchor(
+        registry_path,
+        desc="长发眼镜女生，棕色毛衣",
+        video_id=11,
+        ep_no=1,
+        ref_frame="ep1_ref.jpg",
+    )
+    _merge_anchor(
+        registry_path,
+        desc="华丽礼服女性，盘发镶钻头饰",
+        video_id=12,
+        ep_no=3,
+        ref_frame="ep3_ref.jpg",
+    )
+    known = char_anchors.load_known_characters(registry_path)
+
+    _, desc_at_ep2, frame_at_ep2 = char_anchors.resolve_known_frames(
+        known, ep=2
+    )[0]
+    assert desc_at_ep2 == "长发眼镜女生，棕色毛衣"
+    assert frame_at_ep2 is not None
+    assert frame_at_ep2[0] == "ep1_ref.jpg"
+    assert base64.b64decode(frame_at_ep2[1].split(",", 1)[1]) == b"ep1-frame"
+
+    # 不传集号仍按最近 appearance 取景，保持既有调用行为
+    _, desc_latest, frame_latest = char_anchors.resolve_known_frames(known)[0]
+    assert desc_latest == "华丽礼服女性，盘发镶钻头饰"
+    assert frame_latest is not None
+    assert frame_latest[0] == "ep3_ref.jpg"
+
+    anchors_at_ep2 = char_anchors.known_character_anchors(known, ep=2)
+    assert anchors_at_ep2[0] == {
+        "char_key": "角色A",
+        "desc": "长发眼镜女生，棕色毛衣",
+        "ref_frame": "ep1_ref.jpg",
+        "ref_video_id": 11,
+    }
+    anchors_latest = char_anchors.known_character_anchors(known)
+    assert anchors_latest[0]["desc"] == "华丽礼服女性，盘发镶钻头饰"
+    assert anchors_latest[0]["ref_video_id"] == 12
+
+
+def test_apply_registry_renames_merges_states(tmp_path: Path) -> None:
+    registry_path = _registry_file(tmp_path)
+    _merge_anchor(
+        registry_path,
+        char_key="角色A",
+        desc="长发眼镜女生，棕色毛衣",
+        video_id=11,
+        ep_no=1,
+        ref_frame="ep1_ref.jpg",
+    )
+    _merge_anchor(
+        registry_path,
+        char_key="角色B",
+        desc="华丽礼服女性，盘发镶钻头饰",
+        video_id=12,
+        ep_no=2,
+        ref_frame="ep2_ref.jpg",
+    )
+
+    merged = char_anchors.apply_registry_renames(
+        registry_path,
+        {"角色B": {"keep_key": "角色A", "keep_desc": "合并描述"}},
+    )
+
+    assert [item["char_key"] for item in merged["characters"]] == ["角色A"]
+    entry = merged["characters"][0]
+    assert [state["ep_no"] for state in entry["states"]] == [1, 2]
+    # 顶层 desc 必须取集号最大的状态，而不是模型给的合并描述
+    assert entry["desc"] == "华丽礼服女性，盘发镶钻头饰"
+    assert [(item["video_id"], item["ep_no"]) for item in entry["appearances"]] == [
+        (11, 1),
+        (12, 2),
+    ]
+
+
+def test_apply_registry_renames_dedupes_same_episode_state(tmp_path: Path) -> None:
+    registry_path = _registry_file(tmp_path)
+    registry_path.parent.mkdir(parents=True)
+    registry_path.write_text(
+        json.dumps(
+            {
+                "project_id": 1,
+                "characters": [
+                    {
+                        "char_key": "角色A",
+                        "desc": "A 旧状态",
+                        "appearances": [],
+                        "states": [
+                            {
+                                "ep_no": 1,
+                                "video_id": 11,
+                                "desc": "A 旧状态",
+                                "ref_frame": "a.jpg",
+                            }
+                        ],
+                    },
+                    {
+                        "char_key": "角色B",
+                        "desc": "B 最新状态",
+                        "appearances": [],
+                        "states": [
+                            {
+                                "ep_no": 1,
+                                "video_id": 11,
+                                "desc": "B 旧状态",
+                                "ref_frame": "b.jpg",
+                            },
+                            {
+                                "ep_no": 2,
+                                "video_id": 11,
+                                "desc": "B 最新状态",
+                                "ref_frame": "b2.jpg",
+                            },
+                        ],
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    merged = char_anchors.apply_registry_renames(
+        registry_path,
+        {"角色B": {"keep_key": "角色A", "keep_desc": "B 最新状态"}},
+    )
+
+    entry = merged["characters"][0]
+    # 同 (video_id, ep_no) 的状态只保留先到节点，避免归一后重复
+    assert [(state["ep_no"], state["desc"]) for state in entry["states"]] == [
+        (1, "A 旧状态"),
+        (2, "B 最新状态"),
+    ]
+    assert entry["desc"] == "B 最新状态"
+
+
+def test_old_registry_without_states_works_end_to_end(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    _write_frame(tmp_path, 11, "ep1_ref.jpg", b"old-frame")
+    registry_path = _registry_file(tmp_path)
+    registry_path.parent.mkdir(parents=True)
+    registry_path.write_text(
+        json.dumps(
+            {
+                "project_id": 1,
+                "characters": [
+                    {
+                        "char_key": "角色A",
+                        "desc": "旧格式描述",
+                        "appearances": [
+                            {
+                                "video_id": 11,
+                                "ep_no": 1,
+                                "ref_frame": "ep1_ref.jpg",
+                            }
+                        ],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    registry = char_anchors.load_registry(registry_path)
+    assert registry["characters"][0]["states"] == []
+
+    known = char_anchors.load_known_characters(registry_path, ep=2)
+    assert known[0]["desc"] == "旧格式描述"
+    resolved = char_anchors.resolve_known_frames(known, ep=2)
+    assert resolved[0][2] is not None
+    assert resolved[0][2][0] == "ep1_ref.jpg"
+
+    # 相似描述不补节点
+    _merge_anchor(
+        registry_path,
+        desc="旧格式描述，加眼镜",
+        video_id=12,
+        ep_no=2,
+        ref_frame="ep2_ref.jpg",
+    )
+    payload = json.loads(registry_path.read_text(encoding="utf-8"))
+    assert payload["characters"][0]["states"] == []
+    assert payload["characters"][0]["desc"] == "旧格式描述"
+
+    # 差异足够大时才从旧数据升级出第一个状态节点
+    _merge_anchor(
+        registry_path,
+        desc="新娘礼服女性，盘发镶钻头饰",
+        video_id=13,
+        ep_no=3,
+        ref_frame="ep3_ref.jpg",
+    )
+    payload = json.loads(registry_path.read_text(encoding="utf-8"))
+    assert [state["ep_no"] for state in payload["characters"][0]["states"]] == [3]
+    assert payload["characters"][0]["desc"] == "新娘礼服女性，盘发镶钻头饰"
+
+
 def test_merge_into_registry_recovers_from_corrupt_file(tmp_path: Path) -> None:
     registry_path = _registry_file(tmp_path)
     registry_path.parent.mkdir(parents=True)
@@ -505,6 +918,7 @@ def test_build_anchors_replaces_invented_ref_frame(monkeypatch, tmp_path: Path) 
                     "char_key": "角色A",
                     "desc": "戴眼镜女生，棕色毛衣",
                     "ref_frame": "ep9_s9_9.9.jpg",
+                    "bbox": [0.2, 0.2, 0.4, 0.4],
                 }
             ]
         ]
@@ -513,12 +927,175 @@ def test_build_anchors_replaces_invented_ref_frame(monkeypatch, tmp_path: Path) 
     anchors = char_anchors.build_anchors(_frames(), client, video_id=7)
 
     assert anchors[0]["ref_frame"] == FRAME_NAMES[0]
+    # bbox 属于虚构帧，不能套到回退帧上裁错人
+    assert "bbox" not in anchors[0]
 
 
 def test_build_anchors_raises_without_frames(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(settings, "data_dir", tmp_path)
     with pytest.raises(char_anchors.AnchorBuildError):
         char_anchors.build_anchors([], _RecordingClient([]), video_id=7)
+
+
+# ---------- bbox 单人裁剪 ----------
+
+
+def _write_solid_frame(
+    tmp_path: Path, video_id, name: str, size: tuple[int, int] = (100, 100)
+) -> Path:
+    path = tmp_path / "work" / str(video_id) / "frames" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, (180, 60, 70)).save(path, format="JPEG")
+    return path
+
+
+def test_anchor_item_clips_out_of_range_bbox_to_frame() -> None:
+    item = char_anchors.AnchorItem(
+        char_key="角色A",
+        desc="短发女生",
+        ref_frame="ep1_s1_0.3.jpg",
+        bbox=[0.9, 0.1, 0.5, 0.5],
+    )
+
+    assert item.bbox == pytest.approx([0.9, 0.1, 0.1, 0.5])
+
+
+@pytest.mark.parametrize(
+    "bbox",
+    [
+        [0.1, 0.1, 0.01, 0.4],
+        [0.1, 0.1, 0.4, 0.01],
+        [0, 0, 0, 0],
+        [0.1, 0.1],
+        "bad",
+        [float("nan"), 0.1, 0.4, 0.4],
+    ],
+)
+def test_anchor_item_drops_invalid_bbox(bbox) -> None:
+    item = char_anchors.AnchorItem(
+        char_key="角色A",
+        desc="短发女生",
+        ref_frame="ep1_s1_0.3.jpg",
+        bbox=bbox,
+    )
+
+    assert item.bbox is None
+
+
+def test_build_anchors_crops_bbox_reference_frame(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    _write_solid_frame(tmp_path, 7, FRAME_NAMES[0])
+    client = _RecordingClient(
+        [
+            [
+                {
+                    "char_key": "角色C",
+                    "desc": "深棕色短发男生",
+                    "ref_frame": FRAME_NAMES[0],
+                    "bbox": [0.2, 0.2, 0.4, 0.4],
+                }
+            ]
+        ]
+    )
+
+    anchors = char_anchors.build_anchors(_frames(), client, video_id=7, ep=2)
+
+    assert anchors[0]["ref_frame"] == "anchor_C_ep2.jpg"
+    assert "bbox" not in anchors[0]
+    crop = tmp_path / "work" / "7" / "frames" / "anchor_C_ep2.jpg"
+    assert crop.is_file()
+    with Image.open(crop) as image:
+        width, height = image.size
+    # 外扩 padding 后的单人区域应明显小于 100x100 的原帧
+    assert 40 < width < 100
+    assert 40 < height < 100
+
+    payload = json.loads(
+        (tmp_path / "work" / "7" / char_anchors.ANCHOR_FILENAME).read_text(
+            encoding="utf-8"
+        )
+    )
+    assert payload["anchors"][0]["ref_frame"] == "anchor_C_ep2.jpg"
+
+    # 注册表只透传文件名，必须仍能在后续集定位到裁剪图
+    registry = char_anchors.registry_path(1)
+    char_anchors.merge_into_registry(registry, anchors, 7, 2)
+    known = char_anchors.load_known_characters(registry)
+    assert known[0]["appearances"][0]["ref_frame"] == "anchor_C_ep2.jpg"
+    resolved = char_anchors.resolve_known_frames(known)
+    assert resolved[0][2] is not None
+    assert resolved[0][2][0] == "anchor_C_ep2.jpg"
+
+
+def test_build_anchors_keeps_original_frame_for_invalid_bbox(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    _write_solid_frame(tmp_path, 7, FRAME_NAMES[0])
+    client = _RecordingClient(
+        [
+            [
+                {
+                    "char_key": "角色A",
+                    "desc": "长发眼镜女生",
+                    "ref_frame": FRAME_NAMES[0],
+                    "bbox": [0.2, 0.2, 0.01, 0.01],
+                }
+            ]
+        ]
+    )
+
+    anchors = char_anchors.build_anchors(_frames(), client, video_id=7, ep=1)
+
+    assert anchors[0]["ref_frame"] == FRAME_NAMES[0]
+    assert not (tmp_path / "work" / "7" / "frames" / "anchor_A_ep1.jpg").exists()
+
+
+def test_build_anchors_falls_back_when_crop_fails(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    # 只有 data URL、磁盘上没有源帧：裁剪失败不能影响锚点返回
+    client = _RecordingClient(
+        [
+            [
+                {
+                    "char_key": "角色A",
+                    "desc": "长发眼镜女生",
+                    "ref_frame": FRAME_NAMES[0],
+                    "bbox": [0.2, 0.2, 0.4, 0.4],
+                }
+            ]
+        ]
+    )
+
+    anchors = char_anchors.build_anchors(_frames(), client, video_id=7, ep=1)
+
+    assert anchors[0]["ref_frame"] == FRAME_NAMES[0]
+    assert not (tmp_path / "work" / "7" / "frames" / "anchor_A_ep1.jpg").exists()
+
+
+def test_build_anchors_without_bbox_keeps_original_frame(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    _write_solid_frame(tmp_path, 7, FRAME_NAMES[0])
+    client = _RecordingClient([ANCHORS])
+
+    anchors = char_anchors.build_anchors(_frames(), client, video_id=7, ep=1)
+
+    assert anchors == ANCHORS
+    assert not (tmp_path / "work" / "7" / "frames" / "anchor_A_ep1.jpg").exists()
+
+
+def test_anchor_prompt_requests_single_character_frame_and_bbox() -> None:
+    messages = prompts.build_anchor_messages(_frames(), 1)
+
+    text = json.dumps(messages, ensure_ascii=False)
+    assert "只有该角色一人出现的帧" in text
+    assert "bbox" in text
+    assert "[x,y,w,h]" in text
+    assert "同框其他人" in text
 
 
 # ---------- L1 prompt 注入 ----------

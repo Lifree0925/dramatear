@@ -3,6 +3,7 @@
 from app.models.card import Card
 from app.models.debt import Debt
 from app.models.hook import Hook
+from app.models.model_service import ModelService
 from app.models.project import Project
 from app.models.settings import ModelSettings
 from app.models.show import Show
@@ -14,6 +15,7 @@ __all__ = [
     "Card",
     "Debt",
     "Hook",
+    "ModelService",
     "ModelSettings",
     "Project",
     "Show",
