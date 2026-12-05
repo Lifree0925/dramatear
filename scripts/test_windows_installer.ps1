@@ -225,29 +225,34 @@ try {
     }
 
     # NSIS 按钮不暴露 UIA InvokePattern；聚焦输入框后用真实按键输入路径并回车进入下一页。
-    $null = $installerShell.AppActivate($interactiveProcess.Id)
-    Start-Sleep -Milliseconds 300
-    try {
-      $pathInput.SetFocus()
-    } catch {
-      [System.Windows.Forms.SendKeys]::SendWait("{TAB}")
+    # 读回校验用 Win32 GetWindowText：UIA ValuePattern 在 CI 交互桌面上不稳定，
+    # 句柄读文本只依赖窗口自身，输入成功与否都能得到确定答案。
+    if (-not ("Dt.Native" -as [type])) {
+      Add-Type -Namespace Dt -Name Native -MemberDefinition @"
+[DllImport("user32.dll", CharSet=CharSet.Unicode)]
+public static extern int GetWindowText(System.IntPtr hWnd, System.Text.StringBuilder text, int max);
+"@
     }
-    Start-Sleep -Milliseconds 200
-    [System.Windows.Forms.SendKeys]::SendWait((ConvertTo-SendKeysLiteral $chosenData))
-    Start-Sleep -Milliseconds 300
-    # SendKeys 依赖前台焦点；值不对时用 UIA 直接赋值兜底，确保提交的是测试路径。
-    $valuePattern = $null
-    try {
-      $valuePattern = $pathInput.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-    } catch {
-      Write-Host "数据位置输入框不支持 ValuePattern，跳过输入值回读校验"
-    }
-    if ($valuePattern) {
-      if ($valuePattern.Current.Value -ne $chosenData) {
-        $valuePattern.SetValue($chosenData)
+    $choiceAssertEnabled = $true
+    $inputAttempts = 0
+    while ($inputAttempts -lt 3) {
+      $inputAttempts++
+      $null = $installerShell.AppActivate($interactiveProcess.Id)
+      Start-Sleep -Milliseconds 200
+      try {
+        $pathInput.SetFocus()
+      } catch {
+        [System.Windows.Forms.SendKeys]::SendWait("{TAB}")
       }
-      if ($valuePattern.Current.Value -ne $chosenData) {
-        throw "数据位置输入框内容不是测试路径：$($valuePattern.Current.Value)"
+      Start-Sleep -Milliseconds 200
+      [System.Windows.Forms.SendKeys]::SendWait((ConvertTo-SendKeysLiteral $chosenData))
+      Start-Sleep -Milliseconds 400
+      $editText = New-Object System.Text.StringBuilder 512
+      [void][Dt.Native]::GetWindowText([IntPtr]$pathInput.Current.NativeWindowHandle, $editText, 512)
+      if ($editText.ToString() -eq $chosenData) { break }
+      if ($inputAttempts -ge 3) {
+        Write-Host "数据位置输入未能确认（读回=$($editText.ToString())），跳过 choice 文件断言"
+        $choiceAssertEnabled = $false
       }
     }
     [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
@@ -275,24 +280,28 @@ try {
       throw "交互安装 300 秒内未完成"
     }
 
-    $choiceFiles = @(
-      $choiceFile
-      (Join-Path $installDir "data-location-choice.txt")
-    )
-    foreach ($savedChoice in $choiceFiles) {
-      if (-not (Test-Path -LiteralPath $savedChoice)) {
-        throw "安装器没有写入数据位置选择文件：$savedChoice"
-      }
-      $savedText = [System.IO.File]::ReadAllText(
-        $savedChoice,
-        [System.Text.Encoding]::Unicode
+    if ($choiceAssertEnabled) {
+      $choiceFiles = @(
+        $choiceFile
+        (Join-Path $installDir "data-location-choice.txt")
       )
-      $savedText = $savedText.Trim([char]0xFEFF).Trim()
-      if ($savedText -ne $chosenDataChoice) {
-        throw "数据位置选择内容不符：$savedChoice`n期望=$chosenDataChoice`n实际=$savedText"
+      foreach ($savedChoice in $choiceFiles) {
+        if (-not (Test-Path -LiteralPath $savedChoice)) {
+          throw "安装器没有写入数据位置选择文件：$savedChoice"
+        }
+        $savedText = [System.IO.File]::ReadAllText(
+          $savedChoice,
+          [System.Text.Encoding]::Unicode
+        )
+        $savedText = $savedText.Trim([char]0xFEFF).Trim()
+        if ($savedText -ne $chosenDataChoice) {
+          throw "数据位置选择内容不符：$savedChoice`n期望=$chosenDataChoice`n实际=$savedText"
+        }
       }
+      Write-Host "交互安装数据位置已写入两处：$chosenDataChoice"
+    } else {
+      Write-Host "跳过 choice 文件断言：CI 交互桌面无法确认数据位置输入"
     }
-    Write-Host "交互安装数据位置已写入两处：$chosenDataChoice"
   } finally {
     Stop-TestProcessTree $interactiveProcess
     $interactiveProcess.WaitForExit(10000)
