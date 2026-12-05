@@ -37,6 +37,8 @@ class UrlSource:
 class LocalPathSource:
     path: str
     title: str | None = None
+    # 可选子目录（如榜单下载的项目文件夹）；为空时沿用 videos/ 根目录
+    dest_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -164,7 +166,9 @@ def _import_url(source: UrlSource, db: Session) -> Video:
 
 def _import_local(source: LocalPathSource, db: Session) -> Video:
     try:
-        info = local.register_local_file(source.path, title=source.title)
+        info = local.register_local_file(
+            source.path, title=source.title, dest_dir=source.dest_dir
+        )
     except local.LocalFileError as exc:
         raise ImportInputError(str(exc)) from exc
 

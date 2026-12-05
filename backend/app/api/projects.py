@@ -40,6 +40,10 @@ class ProjectVideoAdd(BaseModel):
     video_id: int
 
 
+class AnalyzeTaskRequest(BaseModel):
+    auto_review: bool = False
+
+
 def _get_project(db: Session, project_id: int) -> Project:
     project = db.get(Project, project_id)
     if project is None:
@@ -123,9 +127,13 @@ def get_project(project_id: int, db: Session = Depends(get_db)) -> dict:
 
 @router.post("/api/projects/{project_id}/analyze-task", status_code=201)
 def create_project_analyze_task(
-    project_id: int, db: Session = Depends(get_db)
+    project_id: int,
+    payload: AnalyzeTaskRequest | None = None,
+    db: Session = Depends(get_db),
 ) -> dict:
     project = _get_project(db, project_id)
+    # 旧前端不传 body，保持人工终审；只有显式选择才自动审核放行
+    auto_review = payload.auto_review if payload is not None else False
 
     video_count = (
         db.scalar(
@@ -151,7 +159,7 @@ def create_project_analyze_task(
         stage="preprocessing",
         progress=0,
         # 与单集任务一致：创建时固化配置，执行期只读快照
-        config_snapshot_json=capture_model_snapshot(db),
+        config_snapshot_json=capture_model_snapshot(db, auto_review=auto_review),
     )
     db.add(task)
     db.commit()

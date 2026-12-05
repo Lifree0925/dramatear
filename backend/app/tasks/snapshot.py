@@ -50,7 +50,7 @@ def _expand_overrides(db: Session, overrides: dict) -> dict:
     return expanded
 
 
-def capture_model_snapshot(db: Session) -> dict:
+def capture_model_snapshot(db: Session, *, auto_review: bool = False) -> dict:
     """读取当前模型配置并返回可 JSON 序列化的快照。"""
     row = db.get(ModelSettings, _SETTINGS_ID)
     overrides = row.layer_overrides if row is not None else None
@@ -66,6 +66,8 @@ def capture_model_snapshot(db: Session) -> dict:
         "anchor_review": bool(getattr(row, "anchor_review", False))
         if row is not None
         else False,
+        # 审核方式同样在创建时固化：任务跑到审核阶段前用户改不了，也必须可追溯
+        "auto_review": bool(auto_review),
     }
 
 

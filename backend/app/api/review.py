@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.models.project import Project
 from app.models.show import Show
 from app.models.task import Task
 from app.models.video import Video
@@ -20,7 +19,12 @@ from app.pipeline.p2_analyze.char_anchors import (
     registry_path,
 )
 from app.pipeline.p2_analyze.schemas import ArcCard, EpisodeCard, SceneCard, ShowCard
-from app.services.task_review import prepare_review, publish_review, review_output
+from app.services.task_review import (
+    prepare_review,
+    publish,
+    review_output,
+    save_revision,
+)
 
 router = APIRouter(prefix="/api/tasks/{task_id}/review", tags=["review"])
 MODELS = {"L1": SceneCard, "L2": EpisodeCard, "L3": ArcCard, "L4": ShowCard}
@@ -107,14 +111,8 @@ def _item(data, item_id):
 
 
 def _save_revision(db, task, revision, data):
-    data["revision"] = revision + 1
-    result = db.execute(update(Task).where(
-        Task.id == task.id, Task.status == "waiting", Task.stage == "awaiting_report_review",
-        Task.review_json["revision"].as_integer() == revision,
-    ).values(review_json=data).execution_options(synchronize_session=False))
-    if not result.rowcount:
-        raise HTTPException(409, "审核状态已更新，请刷新后重试")
-    db.refresh(task)
+    # 逻辑下沉到 services，Worker 自动放行与人工审核共用同一套乐观锁
+    save_revision(db, task, revision, data)
 
 
 @router.get("")
@@ -242,37 +240,8 @@ def confirm_batch(task_id: int, request: BatchConfirmation, db: Session = Depend
 
 
 def _publish(task: Task, db: Session, revision: int) -> Show:
-    data = deepcopy(task.review_json)
-    if not data["items"] or any(i["status"] == "pending" for i in data["items"]):
-        raise HTTPException(409, "请先完成每张卡的人工审核")
-    _save_revision(db, task, revision, data)
-    show = publish_review(task, db)
-    show.task_id = None
-    show.report_json = {
-        **show.report_json,
-        "review_task_id": task.id,
-        "review_evidence": {
-            "media": data["media"],
-            "items": {
-                item["id"]: {"video_id": item["video_id"], "frames": item["frames"]}
-                for item in data["items"]
-            },
-        },
-    }
-    if task.project_id:
-        project = db.get(Project, task.project_id)
-        if project:
-            project.status = "done"
-    # 审核通过后保留任务作为拆解工作记录，正式报告用 review_task_id 反查。
-    task.status = "done"
-    task.stage = "done"
-    task.progress = 100
-    task.review_json = None
-    task.repair_json = {}
-    task.archived = False
-    task.updated_at = func.now()
-    db.commit()
-    return show
+    # 统一走 services：发布序列（修订落库、Show 生成、任务收尾）只有一份实现
+    return publish(db, task, revision)
 
 
 @router.post("/approve")

@@ -99,11 +99,20 @@ export function useDeleteProject(projectId: number) {
   });
 }
 
+export interface ProjectAnalyzeTaskInput {
+  /** true：拆解后 AI 自动审核放行；false：进入人工终审 */
+  auto_review: boolean;
+}
+
 export function useCreateProjectTask(projectId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () =>
-      postJson<{ task_id: number }>(`/projects/${projectId}/analyze-task`),
+    // body 可选，保留旧调用方不传审核方式时的后端默认（人工终审）
+    mutationFn: (input?: ProjectAnalyzeTaskInput) =>
+      postJson<{ task_id: number }>(
+        `/projects/${projectId}/analyze-task`,
+        input,
+      ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: projectKeys.detail(projectId) });
       void queryClient.invalidateQueries({ queryKey: ["tasks"] });

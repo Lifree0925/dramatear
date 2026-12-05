@@ -175,6 +175,7 @@ def _install_fake_llm(
     l34_prompts: list[tuple[str, str]] | None = None,
     ai_issues: list[dict] | None = None,
     repaired_show_note: str = "",
+    scene_who: list[str] | None = None,
 ) -> None:
     class FakeLLMClient:
         def __init__(self, cfg) -> None:
@@ -216,10 +217,13 @@ def _install_fake_llm(
                 )
                 scene_match = re.search(r"场景：(EP\d+-S\d+)", text)
                 ep_match = re.search(r"集号：(\d+)", text)
-                return _scene_card(
+                card = _scene_card(
                     scene_match.group(1) if scene_match else "EP1-S1",
                     int(ep_match.group(1)) if ep_match else 1,
                 )
+                if scene_who is not None:
+                    card = card.model_copy(update={"who": scene_who})
+                return card
             if model is EpisodeCard:
                 match = re.search(r'"ep":\s*(\d+)', messages[1]["content"])
                 return _episode_card(int(match.group(1)) if match else 1)
@@ -568,6 +572,71 @@ def test_worker_project_fails_when_l3_fails(engine, session_factory, monkeypatch
     assert "模拟 ArcCard 调用失败" in task.error
 
 
+def test_capture_snapshot_records_auto_review(engine) -> None:
+    with Session(engine) as db:
+        # 默认人工终审；只有显式选择才写 true
+        assert capture_model_snapshot(db)["auto_review"] is False
+        assert capture_model_snapshot(db, auto_review=True)["auto_review"] is True
+
+
+def test_worker_auto_review_publishes_without_manual_review(
+    engine, session_factory, monkeypatch
+) -> None:
+    project_id, video_ids = _create_project(engine)
+    for ep, video_id in enumerate(video_ids, start=1):
+        _prepare_episode(video_id, ep)
+    task_id = _add_project_task(
+        engine, project_id, snapshot={"auto_review": True}
+    )
+    # 双角色场景初始为 pending：自动审核必须全部放行，否则发布会被拒绝
+    _install_fake_llm(
+        monkeypatch, [], scene_who=["角色A", "角色B"]
+    )
+
+    assert TaskWorker(session_factory=session_factory).run_once() is True
+
+    task = _read_task(session_factory, task_id)
+    assert (task.status, task.stage, task.progress) == ("done", "done", 100)
+    assert task.review_json is None
+    assert task.progress_detail_json["phase"] == "ai_review"
+    assert task.progress_detail_json["message"] == "AI 审核完成，已自动入库"
+    with session_factory() as db:
+        show = db.scalar(select(Show).where(Show.project_id == project_id))
+        assert show is not None
+        assert show.review_status == "approved"
+        assert show.report_json["review_task_id"] == task_id
+        # 两集的 L1 场景初始 pending，放行后才会有完整审核证据
+        assert set(show.report_json["review_evidence"]["items"]) >= {"L1-1", "L1-3"}
+        assert db.get(Project, project_id).status == "done"
+
+
+def test_worker_auto_review_fails_without_review_materials(
+    engine, session_factory, monkeypatch
+) -> None:
+    project_id, video_ids = _create_project(engine, ep_count=1)
+    _prepare_episode(video_ids[0], 1)
+    _install_fake_llm(monkeypatch, [])
+    task_id = _add_project_task(
+        engine, project_id, snapshot={"auto_review": True}
+    )
+
+    from app.services import task_review as task_review_service
+
+    def _no_materials(_task, _db):
+        raise ValueError("历史报告缺少可审核的卡片")
+
+    monkeypatch.setattr(task_review_service, "prepare_review", _no_materials)
+
+    assert TaskWorker(session_factory=session_factory).run_once() is True
+
+    task = _read_task(session_factory, task_id)
+    assert (task.status, task.stage) == ("failed", "failed")
+    assert task.error == "AI 审核失败：缺少审核材料"
+    with session_factory() as db:
+        assert db.scalar(select(Show).where(Show.project_id == project_id)) is None
+        assert db.get(Project, project_id).status == "ready"
+
+
 def test_worker_project_waits_for_report_review(
     engine, session_factory, monkeypatch
 ) -> None:
@@ -833,6 +902,27 @@ def _client(engine) -> TestClient:
 
     app.dependency_overrides[get_db] = _override_db
     return TestClient(app)
+
+
+def test_project_analyze_task_accepts_auto_review_flag(engine) -> None:
+    client = _client(engine)
+    project_id, _ = _create_project(engine)
+
+    created = client.post(
+        f"/api/projects/{project_id}/analyze-task", json={"auto_review": True}
+    )
+    assert created.status_code == 201
+    with Session(engine) as db:
+        snapshot = db.get(Task, created.json()["task_id"]).config_snapshot_json
+    assert snapshot["auto_review"] is True
+
+    # 旧前端不传 body：保持进入人工终审
+    manual_project_id, _ = _create_project(engine)
+    manual = client.post(f"/api/projects/{manual_project_id}/analyze-task")
+    assert manual.status_code == 201
+    with Session(engine) as db:
+        snapshot = db.get(Task, manual.json()["task_id"]).config_snapshot_json
+    assert snapshot["auto_review"] is False
 
 
 def test_project_analyze_task_contract_and_conflicts(engine) -> None:

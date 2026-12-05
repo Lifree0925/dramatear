@@ -161,11 +161,22 @@ def retry_task(task_id: int, db: Session = Depends(get_db)) -> dict:
             "progress_detail_json": {"phase": "awaiting_report_review", "message": "等待审核"},
         }
     else:
+        old_snapshot = (
+            task.config_snapshot_json
+            if isinstance(task.config_snapshot_json, dict)
+            else {}
+        )
+        snapshot = capture_model_snapshot(
+            db,
+            # 用户创建任务时选的 AI 审核模式属于任务语义，重试沿用旧选择；
+            # 模型配置仍重新快照，保证补配模型后重试生效。
+            auto_review=bool(old_snapshot.get("auto_review")),
+        )
         values = {
             "status": "pending",
             "stage": "preprocessing",
             "progress": 0,
-            "config_snapshot_json": capture_model_snapshot(db),
+            "config_snapshot_json": snapshot,
             "review_json": None,
             "progress_detail_json": {},
         }

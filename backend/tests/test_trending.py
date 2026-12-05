@@ -611,7 +611,13 @@ def test_download_job_marks_partial_failure(
     monkeypatch.setattr(download_mod, "get_cookie_browser_spec", lambda: ("chrome", "Default", None, None))
 
     def fake_download_one(
-        db_factory, cookie_path, drama_title, episode, work_dir, project_id=None
+        db_factory,
+        cookie_path,
+        drama_title,
+        episode,
+        work_dir,
+        project_id=None,
+        dest_dir=None,
     ):
         if episode["ep"] == 2:
             raise RuntimeError("该集不可用")
@@ -761,6 +767,16 @@ class _FakeYDL:
         return {"id": item_id}
 
 
+def _patch_real_import_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只替换 yt-dlp 与登录态，让 import_video 真正落盘以验证目录位置。"""
+    monkeypatch.setattr(
+        download_mod,
+        "get_cookie_browser_spec",
+        lambda: ("chrome", "Default", None, None),
+    )
+    monkeypatch.setattr(download_mod, "YoutubeDL", _FakeYDL)
+
+
 def _patch_offline_download(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -867,3 +883,47 @@ def test_download_job_skips_attachment_when_project_full(
         ).scalars().all()
     assert len(unattached) == 1
     assert unattached[0].ep_no is None
+
+
+def test_download_job_saves_videos_into_project_dir(
+    monkeypatch: pytest.MonkeyPatch, session_factory
+) -> None:
+    _patch_real_import_download(monkeypatch)
+    project_id = _create_project(session_factory, "我的 剧:/第1季")
+    job_id = download_mod.create_download_job(
+        session_factory,
+        "剧",
+        [{"ep": 1, "item_id": "111", "author_unique_id": "author"}],
+        project_id=project_id,
+    )
+    job = _wait_job(job_id)
+    assert job["items"][0]["status"] == "done"
+
+    with session_factory() as db:
+        video = db.execute(select(Video)).scalar_one()
+    path = Path(video.file_path)
+    expected_dir = (
+        settings.data_dir / "videos" / f"{project_id}-我的 剧__第1季"
+    )
+    assert path.parent == expected_dir
+    assert path.is_file()
+    assert (video.project_id, video.ep_no) == (project_id, 1)
+    # 临时下载目录整体清理，不留下重复视频
+    assert not (settings.data_dir / "trending" / "downloads" / job_id).exists()
+
+
+def test_download_job_without_project_keeps_videos_root(
+    monkeypatch: pytest.MonkeyPatch, session_factory
+) -> None:
+    _patch_real_import_download(monkeypatch)
+    job_id = download_mod.create_download_job(
+        session_factory,
+        "剧",
+        [{"ep": 2, "item_id": "222", "author_unique_id": "author"}],
+    )
+    job = _wait_job(job_id)
+    assert job["items"][0]["status"] == "done"
+
+    with session_factory() as db:
+        video = db.execute(select(Video)).scalar_one()
+    assert Path(video.file_path).parent == settings.data_dir / "videos"

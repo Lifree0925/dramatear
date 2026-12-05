@@ -52,9 +52,14 @@ def videos_dir() -> Path:
     return path
 
 
-def new_destination(suffix: str) -> Path:
-    """uuid 重命名，避免同名覆盖；保留原扩展名供播放器识别。"""
-    return videos_dir() / f"{uuid.uuid4().hex}{suffix.lower()}"
+def new_destination(suffix: str, *, dest_dir: str | Path | None = None) -> Path:
+    """uuid 重命名，避免同名覆盖；保留原扩展名供播放器识别。
+
+    榜单下载会按项目分子目录，目标目录由调用方传入；目录在首次落盘时才创建。
+    """
+    directory = Path(dest_dir) if dest_dir is not None else videos_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / f"{uuid.uuid4().hex}{suffix.lower()}"
 
 
 def _validate_suffix(filename: str | None) -> str:
@@ -87,11 +92,14 @@ def _clean_title(title: str | None, fallback: str) -> str:
 
 
 def register_local_file(
-    source_path: str | Path, *, title: str | None = None
+    source_path: str | Path,
+    *,
+    title: str | None = None,
+    dest_dir: str | Path | None = None,
 ) -> LocalVideo:
     """复制本地文件到数据目录并登记时长。"""
     source = validate_local_path(source_path)
-    dest = new_destination(source.suffix)
+    dest = new_destination(source.suffix, dest_dir=dest_dir)
     try:
         shutil.copy2(source, dest)
     except OSError as exc:

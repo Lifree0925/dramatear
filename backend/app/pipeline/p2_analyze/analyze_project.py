@@ -234,6 +234,9 @@ def _aggregate(
                 client=analyze_mod.LLMClient(cfg_l4),
                 data_card=_project_data_card(project, ep_count),
                 character_names=character_names,
+                # 集卡不全（如个别集被内容过滤挡死）时 L4 必须标记 partial，
+                # 报告与爆款库才不会把缺集统计当全集结论。
+                expected_episodes=ep_count,
             )
             show_payload = show_card.model_dump(mode="json")
             analyze_mod._write_json(cards_dir / "l4.json", show_payload)
@@ -466,6 +469,25 @@ def _run_parallel_episodes(
     else:
         scene_executor.shutdown(wait=True)
         episode_executor.shutdown(wait=True)
+
+
+def align_ready_episodes(
+    videos: list,
+    *,
+    episode_ready,
+    episodes_aligned,
+) -> None:
+    """集卡已产出但集号未对齐的集，在跳过分析的路径前补对齐。
+
+    部分集就绪即视为项目完成（partial）后，未对齐集不再随分析重跑被
+    顺带修正；这里显式补齐，保证前端按 scene_id 关联卡片帧不落空。
+    """
+
+    for index, video in enumerate(videos, start=1):
+        if episode_ready(video) and not episodes_aligned(video):
+            analyze_mod._apply_episode_number(
+                video.id, video.ep_no if video.ep_no is not None else index
+            )
 
 
 def analyze_project(

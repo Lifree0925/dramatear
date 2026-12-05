@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.core.config import settings
 from app.pipeline.p2_analyze._llm import chat_card
 from app.pipeline.p2_analyze.analyze import _work_dir, _write_json
+from app.pipeline.p2_analyze.l34_show import is_partial
 from app.pipeline.p2_analyze.prompts import (
     SINGLE_EPISODE_NOTE,
     build_l3_messages,
@@ -434,8 +435,9 @@ def _repair_show(
     client,
     character_names: dict[int, list[str]] | None,
     data_card: dict | None,
+    expected_episodes: int | None = None,
 ) -> dict | None:
-    partial = len(l2_cards) < 2
+    partial = is_partial(l2_cards, expected_episodes)
     problems = _issue_lines(issues)
     arc_cards = [arc] if isinstance(arc, dict) else []
     messages = build_l4_messages(
@@ -483,6 +485,7 @@ def fix_issues(
     *,
     character_names: dict[int, list[str]] | None = None,
     data_card: dict | None = None,
+    expected_episodes: int | None = None,
 ) -> tuple[dict | None, dict | None, list[dict]]:
     """按层重生成可定点修复的 L3/L4；修不掉的层和 L2 问题原样保留。"""
 
@@ -533,6 +536,7 @@ def fix_issues(
                 client,
                 character_names,
                 data_card,
+                expected_episodes,
             )
             if isinstance(show, dict) and cards
             else None
@@ -619,6 +623,7 @@ def pre_review_project(
     l1_cards_by_ep: dict[int, list[dict]] | None = None,
     frames_by_ep: dict[int, set[str]] | None = None,
     cards_dir: Path | None = None,
+    expected_episodes: int | None = None,
 ) -> dict:
     """规则校验 + AI 审查 → 定点修复 → 落盘 ai_review.json。
 
@@ -652,6 +657,7 @@ def pre_review_project(
         client,
         character_names=character_names,
         data_card=data_card,
+        expected_episodes=expected_episodes,
     )
     final_arc = new_arc if new_arc is not None else arc
     final_show = new_show if new_show is not None else show

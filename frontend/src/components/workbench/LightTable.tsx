@@ -286,13 +286,11 @@ export function LightTable({
   focus,
   onSelectRun,
   onSelectReview,
-  onOpenProjects,
   onCreateProject,
 }: {
   focus: WorkbenchFocus | null;
   onSelectRun: (taskId: number) => void;
   onSelectReview: (reviewId: string) => void;
-  onOpenProjects: () => void;
   onCreateProject: () => void;
 }) {
   if (!focus) return <StageSkeleton />;
@@ -302,6 +300,7 @@ export function LightTable({
     const percent = Math.min(100, Math.max(0, Math.round(task.progress || 0)));
     const ep = task.progress_detail?.ep;
     const epTotal = task.progress_detail?.ep_total;
+    const recent = task.progress_detail?.recent ?? [];
     const episode =
       ep && epTotal
         ? `第 ${ep}/${epTotal} 集`
@@ -369,6 +368,45 @@ export function LightTable({
             </div>
           </div>
           <StageRail stage={task.stage} />
+          {recent.length > 0 && (
+            <ol className="mt-4 space-y-1" aria-label="拆解过程">
+              {recent.length > 6 && (
+                <li
+                  className="pl-3 text-[10px] text-(--color-muted)"
+                  aria-hidden="true"
+                >
+                  …
+                </li>
+              )}
+              {recent.slice(-6).map((item, index, shown) => {
+                const latest = index === shown.length - 1;
+                return (
+                  <li
+                    key={`${item.phase ?? ""}-${item.message ?? ""}-${index}`}
+                    className={cn(
+                      "flex min-w-0 items-start gap-2 text-[11px]",
+                      latest
+                        ? "font-medium text-(--color-text)"
+                        : "text-(--color-muted)",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "mt-[5px] size-1 shrink-0 rounded-full",
+                        latest
+                          ? "bg-(--color-accent)"
+                          : "bg-(--color-border-strong)",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 truncate">
+                      {item.message || item.phase || "—"}
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
         </div>
 
         <div className="mt-auto flex flex-wrap items-center gap-2 pt-6">
@@ -523,9 +561,6 @@ export function LightTable({
             </Link>
           </Button>
         )}
-        <Button variant="ghost" onClick={onOpenProjects}>
-          全部项目
-        </Button>
       </div>
     </section>
   );

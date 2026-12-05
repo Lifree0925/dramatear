@@ -1206,7 +1206,7 @@ function EpisodeRow({
 }
 
 function episodeLabel(video: Video): string {
-  return video.ep_no != null ? `EP${video.ep_no}` : "单集";
+  return video.ep_no != null ? `第${video.ep_no}集` : "单集";
 }
 
 /** 项目内按集号排序；未入项目的视频按来源分组，播放顺序与导入顺序一致。 */

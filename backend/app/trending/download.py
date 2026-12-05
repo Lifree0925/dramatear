@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 import shutil
 import threading
 import uuid
@@ -21,6 +22,7 @@ from app.core.config import settings
 from app.models.project import Project
 from app.models.video import Video
 from app.pipeline.p0_download.downloader import LocalPathSource, import_video
+from app.pipeline.p0_download.local import videos_dir
 from app.trending.cookies import (
     TrendingAuthError,
     collection_proxy,
@@ -35,10 +37,20 @@ _VIDEO_SUFFIXES = {".mp4", ".m4v", ".webm", ".mov", ".mkv"}
 _ERROR_MAX_LEN = 300
 # 上限规则由项目接口维护；这里仅防御任务期间项目被其他途径填满。
 _MAX_PROJECT_VIDEOS = 10
+_INVALID_DIR_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_PROJECT_DIR_NAME_MAX = 60
 
 
 def _job_dir(job_id: str) -> Path:
     return settings.data_dir / "trending" / "downloads" / job_id
+
+
+def _project_video_dir(project_id: int, title: str) -> Path:
+    """项目视频目录；id 前缀保证同名项目不共用目录。"""
+    cleaned = " ".join(_INVALID_DIR_CHARS.sub("_", title).split())
+    cleaned = cleaned[:_PROJECT_DIR_NAME_MAX].strip(". ")
+    name = f"{project_id}-{cleaned}" if cleaned else str(project_id)
+    return videos_dir() / name
 
 
 def _friendly_error(message: str) -> str:
@@ -120,6 +132,7 @@ def _download_one(
     episode: dict[str, Any],
     work_dir: Path,
     project_id: int | None = None,
+    dest_dir: Path | None = None,
 ) -> tuple[int, str | None]:
     ep = int(episode.get("ep") or 0)
     item_id = str(episode.get("item_id") or "").strip()
@@ -150,7 +163,12 @@ def _download_one(
 
     with db_factory() as db:
         video = import_video(
-            LocalPathSource(path=str(path), title=f"{drama_title} EP{ep}"), db
+            LocalPathSource(
+                path=str(path),
+                title=f"{drama_title} EP{ep}",
+                dest_dir=str(dest_dir) if dest_dir is not None else None,
+            ),
+            db,
         )
         if video.status != "downloaded":
             raise RuntimeError(video.error or "视频导入失败")
@@ -177,6 +195,13 @@ def _run_job(
     work_dir = _job_dir(job_id)
     try:
         work_dir.mkdir(parents=True, exist_ok=True)
+        # 项目标题在任务启动时取一次；同名项目靠 id 前缀区分，无项目保持旧目录
+        project_dir: Path | None = None
+        if project_id is not None:
+            with db_factory() as db:
+                project = db.get(Project, project_id)
+            if project is not None:
+                project_dir = _project_video_dir(project_id, project.title)
         try:
             browser_spec = get_cookie_browser_spec()
             cookie_error: str | None = None
@@ -198,6 +223,7 @@ def _run_job(
                     episode,
                     work_dir,
                     project_id=project_id,
+                    dest_dir=project_dir,
                 )
             except Exception as exc:  # noqa: BLE001 单集失败不阻断后续剧集
                 logger.warning(

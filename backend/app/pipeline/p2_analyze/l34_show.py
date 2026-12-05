@@ -15,10 +15,20 @@ from app.pipeline.p2_analyze.prompts import (
 from app.pipeline.p2_analyze.schemas import ArcCard, ShowCard
 
 
-def is_partial(episode_cards: list) -> bool:
-    """单集素材无法做跨集统计，统一走降级标注。"""
+def is_partial(episode_cards: list, expected_episodes: int | None = None) -> bool:
+    """单集素材或集卡不全时统一走降级标注。
 
-    return len(episode_cards) < 2
+    单集无法做跨集统计；个别集被内容过滤/数据缺失挡死时，
+    报告同样要标记 partial，否则读者会把缺集统计当成全集结论。
+    """
+
+    if len(episode_cards) < 2:
+        return True
+    return (
+        expected_episodes is not None
+        and expected_episodes > 0
+        and len(episode_cards) < expected_episodes
+    )
 
 
 def run_l3(
@@ -54,10 +64,11 @@ def run_l4(
     client,
     data_card: dict | None = None,
     character_names: dict[int, list[str]] | None = None,
+    expected_episodes: int | None = None,
 ) -> ShowCard:
-    """生成 L4 全剧卡；单集时强制 partial 与「单集样本」分布说明。"""
+    """生成 L4 全剧卡；单集或集卡不全时强制 partial 与降级标注。"""
 
-    partial = is_partial(episode_cards)
+    partial = is_partial(episode_cards, expected_episodes)
     messages = build_l4_messages(
         arc_cards,
         episode_cards,

@@ -65,6 +65,7 @@ export default function ProjectPage() {
   const [title, setTitle] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [reviewChoiceOpen, setReviewChoiceOpen] = useState(false);
   // 集列表默认收起，让拆解记录更靠前
   const [episodesOpen, setEpisodesOpen] = useState(false);
   const [playingVideo, setPlayingVideo] = useState<{
@@ -116,16 +117,20 @@ export default function ProjectPage() {
     });
   };
 
-  const handleImported = (videoId: number) => {
-    addVideo.mutate(
-      { projectId, videoId },
+  const handleImported = async (videoId: number) => {
+    // 多选上传逐集调用；失败交给弹窗汇总，未成功的集不会中断后续文件
+    await addVideo.mutateAsync({ projectId, videoId });
+    refreshProject();
+  };
+
+  const startProjectTask = (autoReview: boolean) => {
+    createProjectTask.mutate(
+      { auto_review: autoReview },
       {
-        onSuccess: () => {
-          setImportOpen(false);
-          refreshProject();
+        onSuccess: ({ task_id }) => {
+          setReviewChoiceOpen(false);
+          navigate(`/projects/${projectId}?task=${task_id}#work-runs`);
         },
-        // 加入失败时关闭导入框，让页头下方的错误提示不被浮层遮住
-        onError: () => setImportOpen(false),
       },
     );
   };
@@ -248,11 +253,10 @@ export default function ProjectPage() {
                 className="ml-auto"
                 disabled={!project || project.videos.length === 0 || createProjectTask.isPending}
                 title={project && project.videos.length === 0 ? "请先添加集" : undefined}
-                onClick={() =>
-                  createProjectTask.mutate(undefined, {
-                    onSuccess: ({ task_id }) => navigate(`/projects/${projectId}?task=${task_id}#work-runs`),
-                  })
-                }
+                onClick={() => {
+                  createProjectTask.reset();
+                  setReviewChoiceOpen(true);
+                }}
               >
                 <Sparkles />
                 {createProjectTask.isPending ? "提交中…" : "整剧拆解"}
@@ -412,11 +416,70 @@ export default function ProjectPage() {
         </DialogContent>
       </Dialog>
 
+      <Dialog
+        open={reviewChoiceOpen}
+        onOpenChange={(open) => {
+          if (!createProjectTask.isPending) setReviewChoiceOpen(open);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>AI 审核</DialogTitle>
+          </DialogHeader>
+          <div className="grid gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="h-auto w-full justify-start gap-3 py-3 text-left"
+              disabled={createProjectTask.isPending}
+              onClick={() => startProjectTask(true)}
+            >
+              {createProjectTask.isPending &&
+              createProjectTask.variables?.auto_review === true ? (
+                <Spinner />
+              ) : (
+                <Sparkles />
+              )}
+              <span className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
+                <span className="font-medium">AI 审核</span>
+                <span className="text-xs font-normal text-(--color-muted)">
+                  拆解完成后 AI 自动审核并入库
+                </span>
+              </span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-auto w-full justify-start gap-3 py-3 text-left"
+              disabled={createProjectTask.isPending}
+              onClick={() => startProjectTask(false)}
+            >
+              {createProjectTask.isPending &&
+              createProjectTask.variables?.auto_review === false ? (
+                <Spinner />
+              ) : (
+                <CheckCircle2 />
+              )}
+              <span className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
+                <span className="font-medium">人工审核</span>
+                <span className="text-xs font-normal text-(--color-muted)">
+                  拆解完成后由你终审
+                </span>
+              </span>
+            </Button>
+          </div>
+          {createProjectTask.isError && (
+            <ErrorNotice message={errorMessage(createProjectTask.error)} />
+          )}
+        </DialogContent>
+      </Dialog>
+
       <ImportVideoDialog
         open={importOpen}
         onOpenChange={setImportOpen}
         onImported={handleImported}
         disabled={addVideo.isPending}
+        remaining={PROJECT_CAPACITY - videos.length}
       />
 
       <VideoPlayerDialog

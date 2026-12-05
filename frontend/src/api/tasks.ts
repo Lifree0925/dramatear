@@ -20,6 +20,13 @@ export interface ProgressAnchor {
   video_id?: number;
 }
 
+/** 主卡时间线用的最近阶段记录；后端旧数据可能没有该字段。 */
+export interface ProgressRecent {
+  phase?: string;
+  message?: string;
+  ep?: number;
+}
+
 /** Worker 落库的阶段明细，字段随阶段变化，页面按需读取。 */
 export interface ProgressDetail {
   phase?: string;
@@ -30,6 +37,7 @@ export interface ProgressDetail {
   total?: number;
   video_id?: number;
   anchors?: ProgressAnchor[];
+  recent?: ProgressRecent[];
   [key: string]: unknown;
 }
 

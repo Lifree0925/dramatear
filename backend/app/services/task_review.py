@@ -6,10 +6,12 @@ import hashlib
 import json
 import os
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
-from sqlalchemy import select
+from fastapi import HTTPException
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -152,7 +154,9 @@ def prepare_review(task: Task, db: Session) -> None:
     episode_info = []
     for vid, l1, l2 in episodes:
         if not l2:
-            raise ValueError("缺少集卡，无法创建审核")
+            # 内容过滤或数据缺失导致个别集无集卡：跳过该集进审核，
+            # 报告由 L4 的 partial 标记体现，其余集正常审核入库。
+            continue
         ep = l2.get("ep")
         for scene in l1.get("cards", []):
             _add_item(items, "L1", scene, video_id=vid, ep=ep)
@@ -243,6 +247,60 @@ def _replace_anchor_names(value, names: dict[str, str]):
     if isinstance(value, dict):
         return {key: _replace_anchor_names(item, names) for key, item in value.items()}
     return value
+
+
+def save_revision(db: Session, task: Task, revision: int, data: dict) -> None:
+    """以 revision 做乐观锁写回审核材料，避免并发审核互相覆盖。"""
+    data["revision"] = revision + 1
+    result = db.execute(
+        update(Task)
+        .where(
+            Task.id == task.id,
+            Task.status == "waiting",
+            Task.stage == "awaiting_report_review",
+            Task.review_json["revision"].as_integer() == revision,
+        )
+        .values(review_json=data)
+        .execution_options(synchronize_session=False)
+    )
+    if not result.rowcount:
+        raise HTTPException(409, "审核状态已更新，请刷新后重试")
+    db.refresh(task)
+
+
+def publish(db: Session, task: Task, revision: int) -> Show:
+    """发布审核结果并落库；调用方需保证审核材料中没有 pending 项。"""
+    data = deepcopy(task.review_json)
+    if not data["items"] or any(i["status"] == "pending" for i in data["items"]):
+        raise HTTPException(409, "请先完成每张卡的人工审核")
+    save_revision(db, task, revision, data)
+    show = publish_review(task, db)
+    show.task_id = None
+    show.report_json = {
+        **show.report_json,
+        "review_task_id": task.id,
+        "review_evidence": {
+            "media": data["media"],
+            "items": {
+                item["id"]: {"video_id": item["video_id"], "frames": item["frames"]}
+                for item in data["items"]
+            },
+        },
+    }
+    if task.project_id:
+        project = db.get(Project, task.project_id)
+        if project:
+            project.status = "done"
+    # 审核通过后保留任务作为拆解工作记录，正式报告用 review_task_id 反查。
+    task.status = "done"
+    task.stage = "done"
+    task.progress = 100
+    task.review_json = None
+    task.repair_json = {}
+    task.archived = False
+    task.updated_at = func.now()
+    db.commit()
+    return show
 
 
 def publish_review(task: Task, db: Session) -> Show:

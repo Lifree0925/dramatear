@@ -9,7 +9,6 @@ import {
   FolderKanban,
   HardDrive,
   Library,
-  Plus,
   Search,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -355,10 +354,6 @@ export default function WorkbenchPage() {
             >
               <Search />
             </Button>
-            <Button type="button" variant="accent" onClick={openCreate}>
-              <Plus />
-              新建项目
-            </Button>
           </div>
         </div>
       </header>
@@ -405,7 +400,6 @@ export default function WorkbenchPage() {
                       focus={focus}
                       onSelectRun={setSelectedRunId}
                       onSelectReview={setSelectedReviewId}
-                      onOpenProjects={() => setDrawer("projects")}
                       onCreateProject={openCreate}
                     />
                   </MonitorFrame>
@@ -463,7 +457,6 @@ export default function WorkbenchPage() {
                     focus={focus}
                     onSelectRun={setSelectedRunId}
                     onSelectReview={setSelectedReviewId}
-                    onOpenProjects={() => setDrawer("projects")}
                     onCreateProject={openCreate}
                   />
                 </MonitorFrame>

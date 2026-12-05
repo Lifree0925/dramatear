@@ -197,6 +197,18 @@ class LLMClient:
 
                 status = response.status_code
                 if status == 400:
+                    try:
+                        error_code = response.json().get("error", {}).get("code")
+                    except ValueError:
+                        error_code = None
+                    if error_code == "1301":
+                        # 内容安全过滤：与响应格式/参数无关，降级重发只会
+                        # 再次命中同一过滤，直接失败交给上层降级处理。
+                        raise ProviderError(
+                            f"模型服务拒绝了该内容（内容安全过滤）："
+                            f"{_safe_body(response, api_key)}",
+                            status_code=400,
+                        )
                     if thinking and not thinking_degraded:
                         # 始终思考类模型（GLM-5.3 系列）不认 enabled 档位。
                         payload["thinking"] = {"type": "low"}

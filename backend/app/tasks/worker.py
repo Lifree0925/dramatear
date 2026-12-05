@@ -13,6 +13,7 @@ import json
 import logging
 import threading
 import time
+from copy import deepcopy
 from pathlib import Path
 
 from sqlalchemy import func, select, update
@@ -28,6 +29,7 @@ from app.models.video import Video
 from app.pipeline.p1_preprocess.preprocess import preprocess_video
 from app.pipeline.p2_analyze.analyze import analyze_video
 from app.pipeline.p2_analyze.analyze_project import (
+    align_ready_episodes,
     analyze_project,
     load_project_videos,
     project_cards_dir,
@@ -37,6 +39,38 @@ from app.tasks.review_gate import ReviewAborted, ReviewGate
 from app.tasks.snapshot import SnapshotSettingsSession, resolve_snapshot_models
 
 logger = logging.getLogger(__name__)
+
+_RECENT_LIMIT = 12
+_RECENT_FIELDS = ("phase", "message", "ep")
+# Worker 内的进度回调可能来自编排线程；合并 recent 时串行化，避免读改写丢失条目。
+_DETAIL_LOCK = threading.Lock()
+
+
+def _merge_recent_detail(db: Session, task_id: int, detail: dict) -> dict:
+    """把当前阶段追加到 recent，保留最新 message 等原有字段。"""
+    merged = dict(detail)
+    with _DETAIL_LOCK:
+        stored = db.execute(
+            select(Task.progress_detail_json).where(Task.id == task_id)
+        ).scalar_one_or_none()
+        recent = []
+        if isinstance(stored, dict) and isinstance(stored.get("recent"), list):
+            recent = [
+                item for item in stored["recent"] if isinstance(item, dict)
+            ][-_RECENT_LIMIT:]
+        entry = {
+            key: detail[key]
+            for key in _RECENT_FIELDS
+            if detail.get(key) is not None
+        }
+        # 预处理前后会用同一份明细各写一次，内容相同不重复追加。
+        if entry and (
+            not recent
+            or any(recent[-1].get(key) != value for key, value in entry.items())
+        ):
+            recent = [*recent, entry][-_RECENT_LIMIT:]
+        merged["recent"] = recent
+    return merged
 
 
 class TaskStageError(RuntimeError):
@@ -53,7 +87,13 @@ PROJECT_EPISODE_PROGRESS_END = 80
 
 # analyze_video 内部按 L1→L4 落盘卡片；Worker 只能从文件出现顺序推断子层进度。
 _ANALYSIS_STEPS = (("l1.json", 50), ("l2.json", 65), ("l3.json", 75), ("l4.json", 85))
-_STAGE_NAMES = {"preprocessing": "预处理", "analyzing": "AI 拆解", "rendering": "渲染入库"}
+_STAGE_NAMES = {
+    "preprocessing": "预处理",
+    "analyzing": "AI 拆解",
+    "rendering": "渲染入库",
+    # 自动审核阶段的失败前缀，让用户看到「AI 审核失败」而不是泛化的拆解失败
+    "ai_review": "AI 审核",
+}
 
 _UNSET = object()
 
@@ -303,6 +343,13 @@ class TaskWorker:
                     return
 
             # 拆解 40-85：analyze_project 自身按集跳过已完成产物，重复执行只补缺
+            # 部分集就绪即完成（partial）后，未对齐的已产出集在跳过分析前补齐，
+            # 否则前端按 scene_id 关联卡片帧会落空。
+            align_ready_episodes(
+                videos,
+                episode_ready=self._episode_analysis_ready,
+                episodes_aligned=self._episodes_aligned,
+            )
             if not self._project_analysis_ready(project.id, videos):
                 analysis_ran = True
                 pre_review_needed = not self._project_cards_present(
@@ -350,10 +397,14 @@ class TaskWorker:
                 if self._is_canceled(db, task_id):
                     return
 
-            stage = "awaiting_report_review"
-            self._await_report_review(
-                db, task, progress, ai_review_detail=review_detail
-            )
+            if bool(snapshot.get("auto_review")):
+                stage = "ai_review"
+                self._auto_approve(db, task)
+            else:
+                stage = "awaiting_report_review"
+                self._await_report_review(
+                    db, task, progress, ai_review_detail=review_detail
+                )
         except Exception as exc:  # noqa: BLE001 单任务失败必须落库而不是打死 Worker
             logger.exception("项目拆解任务 %s 在 %s 阶段失败", task_id, stage)
             project.status = "ready"
@@ -756,6 +807,7 @@ class TaskWorker:
             project_id=project.id,
             l1_cards_by_ep=inputs["l1_cards_by_ep"],
             frames_by_ep=inputs["frames_by_ep"],
+            expected_episodes=len(videos),
         )
 
         if outcome.get("repaired"):
@@ -779,6 +831,41 @@ class TaskWorker:
             ),
         }
 
+    def _auto_approve(self, db: Session, task: Task) -> None:
+        """AI 审核模式：放行全部待审项并直接发布，不再等待人工终审。"""
+
+        from app.services.task_review import prepare_review, publish
+
+        try:
+            with db.no_autoflush:
+                prepare_review(task, db)
+        except (OSError, ValueError) as exc:
+            # 材料生成失败时用户无法补救，按审核失败收尾并保留可重试入口
+            raise TaskStageError("缺少审核材料") from exc
+
+        data = deepcopy(task.review_json) if isinstance(task.review_json, dict) else None
+        if not data or not data.get("items"):
+            raise TaskStageError("缺少审核材料")
+
+        revision = int(data.get("revision") or 1)
+        for item in data["items"]:
+            if item.get("status") == "pending":
+                item["status"] = "confirmed"
+
+        # publish 的乐观锁只接受 waiting/awaiting_report_review 的任务行：
+        # 先把放行后的材料落库再发布；异常交给外层失败路径，不能伪装成功。
+        task.status = "waiting"
+        task.stage = "awaiting_report_review"
+        task.review_json = data
+        db.commit()
+
+        publish(db, task, revision)
+        self._update(
+            db,
+            task.id,
+            progress_detail={"phase": "ai_review", "message": "AI 审核完成，已自动入库"},
+        )
+
     def _await_report_review(
         self,
         db: Session,
@@ -793,6 +880,7 @@ class TaskWorker:
             # 预审摘要在终审页仍然有用；phase 必须保持 awaiting_report_review
             detail.update(ai_review_detail)
             detail["phase"] = "awaiting_report_review"
+        detail = _merge_recent_detail(db, task.id, detail)
 
         with db.no_autoflush:
             prepare_review(task, db)
@@ -836,7 +924,11 @@ class TaskWorker:
         if error is not _UNSET:
             values["error"] = error
         if progress_detail is not _UNSET:
-            values["progress_detail_json"] = progress_detail
+            values["progress_detail_json"] = (
+                _merge_recent_detail(db, task_id, progress_detail)
+                if isinstance(progress_detail, dict)
+                else progress_detail
+            )
 
         result = db.execute(
             update(Task)
@@ -948,12 +1040,18 @@ class TaskWorker:
         )
 
     def _project_analysis_ready(self, project_id: int, videos: list[Video]) -> bool:
-        # 集卡与项目级 L3/L4 全部在盘上、episodes 集号已对齐才算完成
+        # 集卡与项目级 L3/L4 在盘上、就绪集的集号已对齐才算完成。
+        # 个别集可能被内容安全过滤或数据缺失挡死（无字幕+画面被过滤），
+        # 单集失败不应拖垮整个项目：至少一集就绪即产出 partial 报告，
+        # 失败集由 L4 的 partial 标记体现，用户可单独重试该集。
         cards_dir = project_cards_dir(project_id)
+        ready = [
+            video
+            for video in videos
+            if self._episode_analysis_ready(video) and self._episodes_aligned(video)
+        ]
         return (
-            bool(videos)
-            and all(self._episode_analysis_ready(video) for video in videos)
-            and all(self._episodes_aligned(video) for video in videos)
+            bool(ready)
             and (cards_dir / "l3.json").is_file()
             and (cards_dir / "l4.json").is_file()
         )
