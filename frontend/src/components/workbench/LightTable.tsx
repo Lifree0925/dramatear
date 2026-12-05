@@ -307,7 +307,7 @@ export function LightTable({
         ? `第 ${ep}/${epTotal} 集`
         : ep
           ? `第 ${ep} 集`
-          : `任务 #${task.id}`;
+          : "拆解中";
     return (
       <section
         aria-label="正在拆解"

@@ -226,7 +226,7 @@ def http_mock(monkeypatch: pytest.MonkeyPatch) -> dict:
     state: dict = {"queue": [], "calls": [], "timeout": None}
 
     class FakeClient:
-        def __init__(self, timeout: float | None = None):
+        def __init__(self, timeout: float | None = None, **kwargs):
             state["timeout"] = timeout
 
         def __enter__(self) -> "FakeClient":

@@ -169,12 +169,18 @@ class LLMClient:
             "max_tokens": 32768,
         }
         if thinking:
-            # GLM 系列用该字段开启推理；不支持的服务商原本就忽略未知字段
+            # GLM 系列用该字段开启推理；5.3 系列只接受 low/high/max 档位，
+            # 收到 400 时按档位降级重发（见下方 400 处理）。
             payload["thinking"] = {"type": "enabled"}
         retries = max(0, max_retries)
         schema_format_rejected = False
+        thinking_degraded = False
 
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=timeout, trust_env=False) as client:
+            # trust_env=False：模型 API 直连，不跟随系统/环境代理。桌面端常见
+            # Clash 类全局代理，未运行或节点失效时系统代理会把每个请求拖到
+            # 超时，任务在「超时重试」里空转数小时；热播榜采集用显式代理配置，
+            # 不受影响。
             for attempt in range(retries + 1):
                 try:
                     response = client.post(url, json=payload, headers=headers)
@@ -190,12 +196,19 @@ class LLMClient:
                     raise ProviderError("无法连接模型服务，请检查 Base URL 与网络") from exc
 
                 status = response.status_code
-                if status == 400 and not schema_format_rejected:
-                    # 服务商不支持 json_schema 响应格式：降级 json_object 重发。
-                    payload["response_format"] = {"type": "json_object"}
-                    schema_format_rejected = True
-                    retries += 1  # 降级重发不消耗重试配额
-                    continue
+                if status == 400:
+                    if thinking and not thinking_degraded:
+                        # 始终思考类模型（GLM-5.3 系列）不认 enabled 档位。
+                        payload["thinking"] = {"type": "low"}
+                        thinking_degraded = True
+                        retries += 1  # 降级重发不消耗重试配额
+                        continue
+                    if not schema_format_rejected:
+                        # 服务商不支持 json_schema 响应格式：降级 json_object 重发。
+                        payload["response_format"] = {"type": "json_object"}
+                        schema_format_rejected = True
+                        retries += 1  # 降级重发不消耗重试配额
+                        continue
                 if status == 429 or status >= 500:
                     if attempt >= retries:
                         raise ProviderError(
@@ -237,7 +250,7 @@ class LLMClient:
         }
         headers = {"Authorization": f"Bearer {api_key}"}
         try:
-            with httpx.Client(timeout=timeout) as client:
+            with httpx.Client(timeout=timeout, trust_env=False) as client:
                 response = client.post(
                     f"{base_url}/chat/completions", json=payload, headers=headers
                 )

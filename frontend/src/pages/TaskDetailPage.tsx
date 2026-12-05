@@ -123,7 +123,6 @@ export default function TaskDetailPage() {
       <PageShell
         title="任务详情"
         leading={headerLeading}
-        description={`任务 #${detail.id}`}
         actions={
           detail.show_id != null ? (
             <Button
