@@ -8,6 +8,9 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check, type Update } from "@tauri-apps/plugin-updater";
 import {
   BookOpen,
   Check,
@@ -45,6 +48,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "../lib/format";
+import { publishUpdateNotice } from "../lib/notifications";
 import { APP_VERSION } from "../lib/version";
 import { StorageSettings } from "../components/StorageSettings";
 
@@ -89,6 +93,33 @@ const LAYER_PRESET_LIST_ID = "layer-model-presets";
 
 const SELECT_CLASS =
   "h-8 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25";
+
+type UpdateState =
+  | { status: "idle" }
+  | { status: "checking" }
+  | { status: "latest" }
+  | { status: "available"; version: string }
+  | { status: "downloading"; version: string; percent?: number }
+  | { status: "error"; message: string };
+
+function updateStatusText(state: UpdateState): string | null {
+  switch (state.status) {
+    case "idle":
+      return null;
+    case "checking":
+      return "正在检查更新…";
+    case "latest":
+      return "已是最新版本";
+    case "available":
+      return `发现新版本 v${state.version}`;
+    case "downloading":
+      return state.percent === undefined
+        ? "正在下载…"
+        : `正在下载 ${state.percent}%`;
+    case "error":
+      return state.message;
+  }
+}
 
 const HELP_SECTIONS: { title: string; items: string[] }[] = [
   {
@@ -625,7 +656,8 @@ export default function SettingsPage() {
 
   const [activePanel, setActivePanel] = useState<"help" | "models" | null>(null);
   const [saved, setSaved] = useState(false);
-  const [updateNotice, setUpdateNotice] = useState(false);
+  const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
+  const updateRef = useRef<Update | null>(null);
   const savedTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -654,6 +686,69 @@ export default function SettingsPage() {
       },
     });
   };
+
+  const checkForUpdate = async () => {
+    if (!isTauri()) {
+      setUpdateState({ status: "error", message: "仅桌面版支持在线更新" });
+      return;
+    }
+    setUpdateState({ status: "checking" });
+    try {
+      const update = await check();
+      if (update === null) {
+        setUpdateState({ status: "latest" });
+        return;
+      }
+      updateRef.current = update;
+      setUpdateState({ status: "available", version: update.version });
+      publishUpdateNotice({ version: update.version, notes: update.body });
+    } catch (error) {
+      setUpdateState({ status: "error", message: errorMessage(error) });
+    }
+  };
+
+  const installUpdate = async (version: string) => {
+    const update = updateRef.current;
+    if (update === null) {
+      setUpdateState({ status: "error", message: "更新信息已失效，请重新检查" });
+      return;
+    }
+    setUpdateState({ status: "downloading", version });
+    let contentLength = 0;
+    let downloaded = 0;
+    try {
+      await update.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          contentLength = event.data.contentLength ?? 0;
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          if (contentLength > 0) {
+            setUpdateState({
+              status: "downloading",
+              version,
+              percent: Math.min(
+                100,
+                Math.round((downloaded / contentLength) * 100),
+              ),
+            });
+          }
+        }
+      });
+      await relaunch();
+    } catch (error) {
+      setUpdateState({ status: "error", message: errorMessage(error) });
+    }
+  };
+
+  const handleUpdateClick = () => {
+    if (updateState.status === "available") {
+      void installUpdate(updateState.version);
+      return;
+    }
+    void checkForUpdate();
+  };
+
+  const updateStatus = updateStatusText(updateState);
 
   const modelConfigured = settings?.default_model.has_api_key ?? false;
   const modelStatus = settingsQuery.isError
@@ -735,14 +830,33 @@ export default function SettingsPage() {
                   type="button"
                   variant="outline"
                   size="xs"
-                  onClick={() => setUpdateNotice(true)}
+                  onClick={handleUpdateClick}
+                  disabled={
+                    updateState.status === "checking" ||
+                    updateState.status === "downloading"
+                  }
                 >
-                  检查更新
+                  {updateState.status === "checking"
+                    ? "检查中…"
+                    : updateState.status === "downloading"
+                      ? "更新中…"
+                      : updateState.status === "available"
+                        ? `更新到 v${updateState.version}`
+                        : "检查更新"}
                 </Button>
               </div>
-              {updateNotice && (
-                <span role="status" className="text-[11px] text-(--color-muted)">
-                  当前版本未配置更新源
+              {updateStatus !== null && (
+                <span
+                  role="status"
+                  className={`text-[11px] ${
+                    updateState.status === "error"
+                      ? "text-(--color-danger)"
+                      : updateState.status === "latest"
+                        ? "text-(--color-success)"
+                        : "text-(--color-muted)"
+                  }`}
+                >
+                  {updateStatus}
                 </span>
               )}
             </div>

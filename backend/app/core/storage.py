@@ -115,15 +115,23 @@ def migrate_pending_storage(
 ) -> tuple[Path, list[int]]:
     state = storage_state(bootstrap)
     source = Path(state["active_path"]).resolve()
+    print(
+        f"[storage] migrate start: active_path={source} "
+        f"pending_path={state['pending_path']} error={state['error']}",
+        flush=True,
+    )
     if source != bootstrap and not (source / _DB_NAME).is_file():
-        raise RuntimeError(
+        message = (
             f"当前数据目录不可用或数据库缺失：{source}。请重新连接设备或恢复原目录后启动。"
         )
+        print(f"[storage] migrate failed: {message}", flush=True)
+        raise RuntimeError(message)
     source_lock = lock_directory(source)
     active_locks = [source_lock]
     pending = state["pending_path"]
     if not pending:
         (bootstrap / INSTALL_CHOICE_NAME).unlink(missing_ok=True)
+        print(f"[storage] no pending migration; active_path={source}", flush=True)
         return source, active_locks
 
     target_lock = None
@@ -147,10 +155,12 @@ def migrate_pending_storage(
             staging.rename(target)
         _write_state(bootstrap, {"active_path": str(target), "pending_path": None, "error": None})
         (bootstrap / INSTALL_CHOICE_NAME).unlink(missing_ok=True)
+        print(f"[storage] migrated to {target}", flush=True)
     except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
         if target_lock is not None:
             os.close(target_lock)
         _write_state(bootstrap, {**state, "pending_path": None, "error": f"迁移失败：{exc}"})
+        print(f"[storage] migration failed: {exc}", flush=True)
         return source, active_locks
     active_locks.append(target_lock)
     return target, active_locks

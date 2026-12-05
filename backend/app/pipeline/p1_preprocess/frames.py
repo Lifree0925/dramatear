@@ -9,6 +9,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from app.core.subprocess_utils import run_hidden
 from app.pipeline.p1_preprocess.scenes import FfmpegError, find_ffmpeg
 
 NORMAL_FRACTIONS = (0.0, 0.44, 0.56, 0.99)
@@ -96,7 +97,7 @@ def extract_frames(
             str(output),
         ]
         try:
-            proc = subprocess.run(
+            proc = run_hidden(
                 command,
                 capture_output=True,
                 text=True,

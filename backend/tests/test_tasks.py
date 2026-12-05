@@ -425,6 +425,7 @@ def test_create_task_contract_and_duplicate_409(engine) -> None:
         "progress_detail",
         "error",
         "created_at",
+        "updated_at",
     }
     assert item["video_title"] == "冰球队长与书呆子女孩"
     assert (item["stage"], item["stage_label"], item["progress"]) == (

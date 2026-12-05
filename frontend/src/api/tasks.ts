@@ -45,6 +45,7 @@ export interface Task {
   progress: number;
   error: string | null;
   created_at: string;
+  updated_at?: string;
   status?: string;
   progress_detail?: ProgressDetail | null;
 }

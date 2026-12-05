@@ -4,12 +4,14 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowUpRight,
+  Bell,
   CheckCircle2,
   Cpu,
   Database,
   HardDrive,
   Inbox,
   Plus,
+  Trash2,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -24,7 +26,7 @@ import {
   PROJECT_LABEL,
   latestTaskForProject,
   shortTime,
-  type ActivityEvent,
+  type NotificationEvent,
   type ReviewItem,
 } from "./workbench-data";
 
@@ -34,7 +36,7 @@ const TITLES: Record<DrawerKind, string> = {
   review: "待审核",
   projects: "项目",
   library: "爆款库",
-  activity: "最近活动",
+  activity: "消息提醒",
   system: "本机状态",
 };
 
@@ -212,9 +214,9 @@ function LibraryList({ shows }: { shows: ShowListItem[] }) {
   );
 }
 
-function ActivityList({ events }: { events: ActivityEvent[] }) {
+function NotificationList({ events }: { events: NotificationEvent[] }) {
   if (events.length === 0) {
-    return <EmptyState icon={<Inbox size={20} />} label="还没有活动记录" />;
+    return <EmptyState icon={<Bell size={20} />} label="暂无消息" />;
   }
   return (
     <div className="space-y-0.5">
@@ -337,7 +339,8 @@ export function WorkbenchDrawer({
   projects,
   tasks,
   approved,
-  activity,
+  notifications,
+  onClearNotifications,
   running,
   reviewCount,
   loading,
@@ -349,7 +352,8 @@ export function WorkbenchDrawer({
   projects: ProjectSummary[];
   tasks: Task[];
   approved: ShowListItem[];
-  activity: ActivityEvent[];
+  notifications: NotificationEvent[];
+  onClearNotifications: () => void;
   running: number;
   reviewCount: number;
   loading: boolean;
@@ -366,7 +370,7 @@ export function WorkbenchDrawer({
         : kind === "library"
           ? approved.length
           : kind === "activity"
-            ? activity.length
+            ? notifications.length
             : undefined;
 
   return (
@@ -409,7 +413,9 @@ export function WorkbenchDrawer({
                   <ProjectList projects={projects} tasks={tasks} />
                 )}
                 {kind === "library" && <LibraryList shows={approved} />}
-                {kind === "activity" && <ActivityList events={activity} />}
+                {kind === "activity" && (
+                  <NotificationList events={notifications} />
+                )}
                 {kind === "system" && (
                   <SystemPanel running={running} review={reviewCount} />
                 )}
@@ -417,7 +423,9 @@ export function WorkbenchDrawer({
             )}
           </div>
 
-          {(kind === "projects" || kind === "library") && (
+          {(kind === "projects" ||
+            kind === "library" ||
+            kind === "activity") && (
             <footer className="flex shrink-0 items-center gap-2 border-t border-(--color-border) px-4 py-3">
               {kind === "projects" ? (
                 <Button
@@ -431,9 +439,19 @@ export function WorkbenchDrawer({
                   <Plus />
                   新建项目
                 </Button>
-              ) : (
+              ) : kind === "library" ? (
                 <Button variant="outline" className="flex-1" asChild>
                   <Link to="/library">打开爆款库</Link>
+                </Button>
+              ) : (
+                <Button
+                  variant="outline"
+                  className="flex-1"
+                  disabled={notifications.length === 0}
+                  onClick={onClearNotifications}
+                >
+                  <Trash2 />
+                  一键清除
                 </Button>
               )}
             </footer>

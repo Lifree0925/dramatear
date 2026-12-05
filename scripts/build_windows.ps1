@@ -34,7 +34,8 @@ if (-not (Test-Path $tauriCli)) {
 }
 
 Set-Location (Join-Path $root "src-tauri")
-# DramaTear 无应用内更新（updater），不需要 TAURI_SIGNING_* 密钥；
+# 本地构建默认不生成 updater 产物，避免没有 TAURI_SIGNING_* 私钥时失败；
+# CI 发布通过 tauri.updater.conf.json 开启 createUpdaterArtifacts。
 # 配置了代码签名证书时才启用 signCommand，未配置则产出未签名安装包。
 $tauriArgs = @("build")
 if ($env:PFX_B64 -and $env:PFX_PASS) {

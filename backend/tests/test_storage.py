@@ -230,3 +230,24 @@ def test_installer_first_run_choice_moves_bootstrap_data(tmp_path: Path):
     finally:
         for lock in locks:
             os.close(lock)
+
+
+def test_no_pending_migration_reports_active_path_without_creating_directory(
+    tmp_path: Path,
+) -> None:
+    bootstrap = tmp_path / "bootstrap"
+    bootstrap.mkdir()
+    (bootstrap / "sentinel.txt").write_text("keep", encoding="utf-8")
+
+    active, locks = migrate_pending_storage(bootstrap, lock_data_directory)
+    try:
+        assert active == bootstrap.resolve()
+        assert storage_state(bootstrap) == {
+            "active_path": str(bootstrap), "pending_path": None, "error": None,
+        }
+        assert (bootstrap / "sentinel.txt").read_text(encoding="utf-8") == "keep"
+        assert not (bootstrap / "data-location.json").exists()
+        assert [path for path in tmp_path.iterdir() if path.is_dir() and path != bootstrap] == []
+    finally:
+        for lock in locks:
+            os.close(lock)

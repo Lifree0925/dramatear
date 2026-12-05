@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from app.core.subprocess_utils import run_hidden
 from app.pipeline.p1_preprocess.scenes import FfmpegUnavailable, find_ffmpeg
 
 logger = logging.getLogger(__name__)
@@ -168,7 +169,7 @@ def download_cc(video, *, timeout: int = CC_TIMEOUT) -> list[dict[str, object]] 
                 logger.info("yt-dlp 不可用，跳过 CC 探测")
                 return None
             try:
-                proc = subprocess.run(
+                proc = run_hidden(
                     command,
                     capture_output=True,
                     text=True,

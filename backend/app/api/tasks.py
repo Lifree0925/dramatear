@@ -57,6 +57,7 @@ def _task_item(task: Task, video_title: str | None, show_id: int | None = None) 
         "status": task.status,
         "error": task.error,
         "created_at": task.created_at,
+        "updated_at": task.updated_at,
     }
 
 

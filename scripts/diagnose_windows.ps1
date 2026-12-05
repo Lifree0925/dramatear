@@ -1,5 +1,5 @@
 # Windows 安装/启动诊断：只读检查，不修改数据、不结束进程。
-# 用法：pwsh -File scripts/diagnose_windows.ps1 -Installer D:\path\dramatear_0.2.0_x64-setup.exe
+# 用法：pwsh -File scripts/diagnose_windows.ps1 -Installer D:\path\dramatear_0.1.0_x64-setup.exe
 param(
   [string]$Installer = ""
 )

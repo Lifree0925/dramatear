@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from app.core.config import settings
+from app.core.subprocess_utils import run_hidden
 
 AUTH_ERROR_MESSAGE = "TikTok 未登录，请在打开的浏览器中登录后重新采集"
 _CHROME_EPOCH_OFFSET = 11644473600
@@ -223,7 +224,7 @@ def _resolve_browser(browser: str) -> str:
         raise RuntimeError("系统默认浏览器暂不支持，请选择 Chrome、Edge 或 Firefox")
     if sys.platform == "linux":
         try:
-            result = subprocess.run(
+            result = run_hidden(
                 ["xdg-settings", "get", "default-web-browser"],
                 capture_output=True,
                 text=True,

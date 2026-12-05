@@ -1,12 +1,12 @@
 [package]
 name = "dramatear"
-version = "0.2.0"
+version = "0.1.0"
 description = "DramaTear 爆剧视频 AI 拆解软件桌面应用"
 authors = ["you"]
 license = ""
 repository = ""
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.94"
 
 # 其余清单字段说明见：https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -30,3 +30,4 @@ tauri = { version = "2.12.7", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-process = "2"
+tauri-plugin-updater = "2"

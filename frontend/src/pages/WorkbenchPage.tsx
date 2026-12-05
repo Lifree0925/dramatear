@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
-  Activity,
+  Bell,
   FileCheck2,
   Flame,
   FolderKanban,
@@ -29,7 +30,14 @@ import {
 import { useCreateProject, useProjects } from "../api/projects";
 import { useShows } from "../api/reports";
 import { useTrendingDramas } from "../api/trending";
+import { getJson } from "../api/client";
 import { errorMessage } from "../lib/format";
+import {
+  dismissNotifications,
+  readDismissedNotifications,
+  readUpdateNotice,
+} from "../lib/notifications";
+import { APP_VERSION } from "../lib/version";
 import { cn } from "@/lib/utils";
 import {
   LightTable,
@@ -46,7 +54,7 @@ import {
 import { CommandPalette } from "../components/workbench/CommandPalette";
 import {
   PROJECT_LABEL,
-  buildActivity,
+  buildNotifications,
   buildReviewItems,
   latestTaskForProject,
   shortTime,
@@ -64,6 +72,12 @@ interface CardDef {
   to?: string;
 }
 
+interface StorageStatus {
+  active_path: string;
+  pending_path: string | null;
+  error: string | null;
+}
+
 export default function WorkbenchPage() {
   const navigate = useNavigate();
   const projectsQuery = useProjects();
@@ -71,6 +85,11 @@ export default function WorkbenchPage() {
   const approvedQuery = useShows();
   const pendingQuery = useShows("", "pending");
   const trendingQuery = useTrendingDramas();
+  const storageQuery = useQuery({
+    queryKey: ["settings", "storage"],
+    queryFn: () => getJson<StorageStatus>("/settings/storage"),
+    staleTime: 30_000,
+  });
   const createProject = useCreateProject();
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -79,6 +98,10 @@ export default function WorkbenchPage() {
   const [drawer, setDrawer] = useState<DrawerKind | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<Set<string>>(() =>
+    readDismissedNotifications(),
+  );
+  const [updateNotice] = useState(() => readUpdateNotice());
 
   const projects = projectsQuery.data ?? [];
   const tasks = tasksQuery.data ?? [];
@@ -97,12 +120,17 @@ export default function WorkbenchPage() {
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
   const reviewItems = buildReviewItems(tasks, pending);
   const reviewCount = reviewItems.length;
-  const activity = buildActivity(
-    tasksQuery.data ?? [],
-    approvedQuery.data ?? [],
-    pendingQuery.data ?? [],
-    projectsQuery.data ?? [],
-  );
+  const storageStatus = storageQuery.data;
+  const notifications = buildNotifications(tasks, approved, pending, projects, {
+    storage: storageStatus
+      ? { error: storageStatus.error, pendingPath: storageStatus.pending_path }
+      : undefined,
+    // 已经运行到提醒中的版本后，旧更新提醒不再出现
+    update:
+      updateNotice && updateNotice.version !== APP_VERSION
+        ? updateNotice
+        : undefined,
+  }).filter((event) => !dismissed.has(event.id));
   const totalEpisodes = projects.reduce(
     (sum, project) => sum + project.video_count,
     0,
@@ -141,7 +169,7 @@ export default function WorkbenchPage() {
   }
 
   const topReview = reviewItems[0];
-  const topActivity = activity[0];
+  const topNotification = notifications[0];
   const latestProjectTask = latestProject
     ? latestTaskForProject(tasks, latestProject.id)
     : undefined;
@@ -197,13 +225,13 @@ export default function WorkbenchPage() {
     },
     {
       key: "activity",
-      label: "最近活动",
-      icon: Activity,
-      count: activity.length,
-      detail: topActivity?.label ?? "还没有活动记录",
-      meta: topActivity
-        ? `${topActivity.meta} · ${shortTime(topActivity.time)}`
-        : "等待记录",
+      label: "消息提醒",
+      icon: Bell,
+      count: notifications.length,
+      detail: topNotification?.label ?? "暂无消息",
+      meta: topNotification
+        ? `${topNotification.meta} · ${shortTime(topNotification.time)}`
+        : "消息会汇总在这里",
       tone: "neutral",
       onClick: () => setDrawer("activity"),
     },
@@ -263,6 +291,10 @@ export default function WorkbenchPage() {
     void tasksQuery.refetch();
     void approvedQuery.refetch();
     void pendingQuery.refetch();
+  };
+
+  const clearNotifications = () => {
+    setDismissed(dismissNotifications(notifications.map((event) => event.id)));
   };
 
   return (
@@ -422,7 +454,8 @@ export default function WorkbenchPage() {
         projects={projects}
         tasks={tasks}
         approved={approved}
-        activity={activity}
+        notifications={notifications}
+        onClearNotifications={clearNotifications}
         running={activeRuns.length}
         reviewCount={reviewCount}
         loading={loading}

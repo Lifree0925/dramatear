@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from app.core.subprocess_utils import run_hidden
+
 FFMPEG_TIMEOUT = 300
 DEFAULT_SCENE_THRESHOLD = 0.3
 MIN_SCENE_SECONDS = 2.0
@@ -69,7 +71,7 @@ def find_ffmpeg() -> str:
 def run_ffmpeg(args: list[str], *, timeout: int = FFMPEG_TIMEOUT, action: str) -> subprocess.CompletedProcess:
     """统一封装 subprocess，避免把 TimeoutExpired 等裸异常抛给上层。"""
     try:
-        return subprocess.run(
+        return run_hidden(
             args,
             capture_output=True,
             text=True,

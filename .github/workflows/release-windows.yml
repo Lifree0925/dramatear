@@ -81,6 +81,32 @@ jobs:
           New-Item -ItemType Directory -Force -Path src-tauri/binaries/_internal | Out-Null
           Copy-Item backend/dist/dramatear-backend/_internal/* src-tauri/binaries/_internal/ -Recurse -Force
 
+      - name: Check updater signing secret
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::缺少 TAURI_SIGNING_PRIVATE_KEY，无法为 updater 产物签名。请在仓库 Secrets 中配置 minisign 私钥。"
+            exit 1
+          fi
+
+      - name: Verify NSIS template page order
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $template = Get-Content -LiteralPath "src-tauri/windows/installer.template.nsi" -Raw
+          $directoryIndex = $template.IndexOf("!insertmacro MUI_PAGE_DIRECTORY")
+          $dataIndex = $template.IndexOf("DTDataDirectoryPageCreate")
+          $startMenuIndex = $template.IndexOf("!insertmacro MUI_PAGE_STARTMENU")
+          if ($directoryIndex -lt 0 -or $dataIndex -lt 0 -or $startMenuIndex -lt 0) {
+            throw "NSIS 模板缺少安装目录页、数据位置页或开始菜单页"
+          }
+          # 数据位置必须紧跟在安装目录页之后，不能退回完成页之前。
+          if (-not ($directoryIndex -lt $dataIndex -and $dataIndex -lt $startMenuIndex)) {
+            throw "数据位置页顺序错误：应位于安装目录页之后、开始菜单页之前"
+          }
+
       - name: Tauri build
         shell: bash
         working-directory: src-tauri
@@ -88,16 +114,20 @@ jobs:
           PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
           PFX_PASS: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
           WINDOWS_SIGN_TIMESTAMP_URL: http://timestamp.digicert.com
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -o pipefail
+          # updater 签名必需：TAURI_SIGNING_PRIVATE_KEY 为空时构建会失败，上一步已提前拦截。
+          # CI 专用配置开启 createUpdaterArtifacts，本地无密钥构建不受影响。
+          CONFIGS=("--config" "tauri.updater.conf.json")
           # 有证书时让 Tauri 在打包阶段签名主程序、sidecar、卸载器与安装器；
           # 只签最后的 setup.exe 无法避免已安装 exe 被 Defender/SmartScreen 拦截。
-          # DramaTear 无 updater，不再要求 TAURI_SIGNING_* 密钥。
+          # --config 可重复传入，签名配置必须在 updater 配置之后合并。
           if [ -n "$PFX_B64" ] && [ -n "$PFX_PASS" ]; then
-            ../frontend/node_modules/.bin/tauri build --config tauri.signing.conf.json 2>&1 | tee tauri-build.log
-          else
-            ../frontend/node_modules/.bin/tauri build 2>&1 | tee tauri-build.log
+            CONFIGS+=("--config" "tauri.signing.conf.json")
           fi
+          ../frontend/node_modules/.bin/tauri build "${CONFIGS[@]}" 2>&1 | tee tauri-build.log
 
       - name: Verify installer end-to-end
         shell: pwsh
@@ -134,10 +164,53 @@ jobs:
           Set-Content -Encoding UTF8 -Path portable/README.txt -Value $readme
           Compress-Archive -Path portable/* -DestinationPath "dramatear_${env:TAG}_portable_x64.zip"
 
+      - name: Generate updater manifest
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $config = Get-Content -LiteralPath "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $version = $config.version
+          # 更新源按版本比较，tag 与配置不一致会发布出永远检查不到更新的清单。
+          if ($env:RELEASE_TAG -ne "v$version") {
+            throw "Release tag $env:RELEASE_TAG 与 tauri.conf.json 版本 $version 不一致"
+          }
+          # 取最新安装包，避免残留的旧版本产物被写进清单。
+          $installer = Get-ChildItem -LiteralPath "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if ($null -eq $installer) { throw "NSIS installer not found for updater manifest" }
+          $sigPath = "$($installer.FullName).sig"
+          if (-not (Test-Path -LiteralPath $sigPath)) {
+            throw "updater signature missing: $sigPath（检查 TAURI_SIGNING_PRIVATE_KEY 与 tauri.updater.conf.json）"
+          }
+          $signature = (Get-Content -LiteralPath $sigPath -Raw).Trim()
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:RELEASE_TAG/$($installer.Name)"
+          $manifest = [ordered]@{
+            version = $version
+            notes = "DramaTear $version"
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $signature
+                url = $url
+              }
+            }
+          }
+          $json = $manifest | ConvertTo-Json -Depth 6
+          $out = Join-Path $env:GITHUB_WORKSPACE "latest.json"
+          # 无 BOM，Tauri updater 按严格 JSON 解析。
+          [System.IO.File]::WriteAllText($out, $json, (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content -LiteralPath $out
+
       - name: Generate SHA-256
         shell: pwsh
         run: |
-          Get-FileHash src-tauri/target/release/bundle/nsis/*.exe, dramatear_*_portable_x64.zip -Algorithm SHA256 `
+          $paths = @("src-tauri/target/release/bundle/nsis/*.exe", "dramatear_*_portable_x64.zip")
+          # latest.json 只在 tag 构建时生成，workflow_dispatch 下跳过以免 Get-FileHash 报错。
+          if (Test-Path -LiteralPath "latest.json") { $paths += "latest.json" }
+          Get-FileHash $paths -Algorithm SHA256 `
             | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } > checksums.txt
           Get-Content checksums.txt
 
@@ -150,6 +223,8 @@ jobs:
             src-tauri/target/release/bundle/nsis/*.exe
             dramatear_*_portable_x64.zip
             checksums.txt
+            latest.json
+          if-no-files-found: ignore
 
       - name: Upload build logs on failure
         if: failure()
@@ -193,3 +268,4 @@ jobs:
             src-tauri/target/release/bundle/nsis/*.exe
             dramatear_*_portable_x64.zip
             checksums.txt
+            latest.json

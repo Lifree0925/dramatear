@@ -504,6 +504,8 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
+        // 应用内更新：校验签名后由 NSIS 安装器静默完成升级。
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // 数据目录：DT_DATA_DIR > 用户配置 > 系统应用数据目录
             let data_dir = resolve_data_dir(app.handle());

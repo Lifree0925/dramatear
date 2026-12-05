@@ -13,13 +13,25 @@ export interface ReviewItem {
   show?: ShowListItem;
 }
 
-export interface ActivityEvent {
+export interface NotificationEvent {
   id: string;
   time: string;
   label: string;
   meta: string;
   to: string;
   tone: string;
+}
+
+export interface NotificationExtra {
+  /** error 与 pendingPath 由后端互斥返回，同时存在时以 error 为准。 */
+  storage?: {
+    error?: string | null;
+    pendingPath?: string | null;
+  };
+  update?: {
+    version: string;
+    notes?: string;
+  } | null;
 }
 
 const TASK_EVENT_TONE: Partial<Record<TaskStage, string>> = {
@@ -66,16 +78,35 @@ export function buildReviewItems(tasks: Task[], pendingShows: ShowListItem[]): R
   return [...taskItems, ...showItems].sort((a, b) => b.date.localeCompare(a.date));
 }
 
-export function buildActivity(
+function systemNotification(
+  id: string,
+  label: string,
+  meta: string,
+  tone: string,
+): NotificationEvent {
+  return {
+    id,
+    // 系统消息没有后端时间戳，取当前时间让它排在最新位置
+    time: new Date().toISOString(),
+    label,
+    meta,
+    to: "/settings",
+    tone,
+  };
+}
+
+export function buildNotifications(
   tasks: Task[],
   approved: ShowListItem[],
   pending: ShowListItem[],
   projects: ProjectSummary[],
-): ActivityEvent[] {
-  const events: ActivityEvent[] = [
+  extra?: NotificationExtra,
+): NotificationEvent[] {
+  const events: NotificationEvent[] = [
     ...tasks.map((task) => ({
-      id: `task-${task.id}`,
-      time: task.created_at,
+      // id 必须带 stage：任务阶段变化是新消息，不能被之前清除的旧 id 吞掉
+      id: `task-${task.id}-${task.stage}`,
+      time: task.updated_at ?? task.created_at,
       label: task.video_title,
       meta: task.stage_label,
       to:
@@ -109,7 +140,39 @@ export function buildActivity(
       tone: "var(--color-info)",
     })),
   ];
-  return events.sort((a, b) => b.time.localeCompare(a.time)).slice(0, 8);
+
+  if (extra?.storage?.error) {
+    events.push(
+      systemNotification(
+        `storage-error-${extra.storage.error}`,
+        "数据位置迁移失败",
+        extra.storage.error,
+        "var(--color-danger)",
+      ),
+    );
+  } else if (extra?.storage?.pendingPath) {
+    events.push(
+      systemNotification(
+        `storage-pending-${extra.storage.pendingPath}`,
+        "正在迁移数据位置",
+        extra.storage.pendingPath,
+        "var(--color-info)",
+      ),
+    );
+  }
+
+  if (extra?.update) {
+    events.push(
+      systemNotification(
+        `update-${extra.update.version}`,
+        `新版本 v${extra.update.version} 可用`,
+        "前往设置更新",
+        "var(--color-info)",
+      ),
+    );
+  }
+
+  return events.sort((a, b) => b.time.localeCompare(a.time)).slice(0, 50);
 }
 
 export function latestTaskForProject(tasks: Task[], projectId: number): Task | undefined {
