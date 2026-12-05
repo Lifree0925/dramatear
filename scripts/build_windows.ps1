@@ -1,4 +1,4 @@
-# 完整 Windows 发布构建：sidecar → 前端 → Tauri bundle
+﻿# 完整 Windows 发布构建：sidecar → 前端 → Tauri bundle
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 

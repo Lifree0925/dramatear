@@ -1,4 +1,4 @@
-# 构建 Python sidecar（Windows runner 上执行）
+﻿# 构建 Python sidecar（Windows runner 上执行）
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..\backend")
 

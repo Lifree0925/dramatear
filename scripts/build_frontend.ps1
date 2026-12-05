@@ -1,4 +1,4 @@
-# 构建前端静态资源（Windows runner 上执行）
+﻿# 构建前端静态资源（Windows runner 上执行）
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..\frontend")
 
